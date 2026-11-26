@@ -367,7 +367,7 @@
     if (dismissed === dayKey(today)) return;
 
     const todayList = [], soonList = [];
-    getCharacters().filter(c => !c.mini).forEach(c => {
+    getCharacters().filter(c => !c.mini && !c.deceased).forEach(c => {
       const b = parseBirthday(c.birthday);
       if (!b || b.day == null) return;
       let occ = occurrence(today.getFullYear(), b.month, b.day);
@@ -502,7 +502,8 @@
     const all = getCharacters();
     const parts = [];
 
-    const basics = [["Pronouns", c.pronouns], ["Age", c.age], ["Birthday", c.birthday], ["Heritage", c.heritage], ["Occupation", c.occupation]].filter(r => r[1]);
+    const basics = [["Pronouns", c.pronouns], ["Age", c.age], ["Birthday", c.birthday], ["Heritage", c.heritage], ["Occupation", c.occupation],
+                    ["Status", c.deceased ? "Deceased" : ""]].filter(r => r[1]);
     parts.push(`<h1>${e(c.name || "Unnamed")}</h1>${c.fandom ? `<div class="ps-fandom">${e(c.fandom)}</div>` : ""}`);
     if (o.basics && basics.length) {
       parts.push(`<table>${basics.map(r => `<tr><td>${r[0]}</td><td>${e(r[1])}</td></tr>`).join("")}</table>`);

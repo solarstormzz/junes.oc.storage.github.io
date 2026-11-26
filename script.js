@@ -302,6 +302,7 @@ function purgeCharId(chars, id, deletedName) {
     [...(c.gallery || []), ...(c.stories || [])].forEach(x => {
       if (x.characterIds) x.characterIds = x.characterIds.filter(i => i !== id);
     });
+    if (Array.isArray(c.treeCollapsed)) c.treeCollapsed = c.treeCollapsed.filter(k => !k.startsWith(id + "|"));
     if (c.treeData && typeof c.treeData === "object") {
       delete c.treeData[id];
       Object.values(c.treeData).forEach(nd => roles.forEach(r => { nd[r] = (nd[r] || []).filter(i => i !== id); }));
@@ -447,6 +448,8 @@ function normalizeImported(raw) {
   });
   if (!c.treeData || typeof c.treeData !== "object" || Array.isArray(c.treeData)) c.treeData = {};
   if (!c.links || typeof c.links !== "object" || Array.isArray(c.links)) c.links = {};
+  if (c.treeCollapsed !== undefined && !Array.isArray(c.treeCollapsed)) delete c.treeCollapsed;
+  if (c.deceased !== undefined && typeof c.deceased !== "boolean") c.deceased = !!c.deceased;
 
   c.refImage   = cleanUrl(c.refImage);
   c.titleImage = cleanUrl(c.titleImage);
@@ -661,6 +664,8 @@ function loadCharacterPage() {
   setText("char-birthday",   character.birthday);
   setText("char-heritage",   character.heritage);
   setText("char-occupation", character.occupation);
+  const statusRow = document.getElementById("char-status-row");
+  if (statusRow) statusRow.style.display = character.deceased ? "" : "none";
   setFormattedText("char-appearance", character.appearance);
 
   renderAllLinks(character.links || {}, character.customLinks || []);
@@ -1232,6 +1237,96 @@ function buildEffectiveTree(character, allChars) {
   return { map, inheritedByNode, via };
 }
 
+// ── Collapsible branches ──────────────────────────────────────────────
+// Each profile can fold away parts of the family that hang off one person, e.g. an adopted
+// child's biological parents on the adoptive parent's tree. Stored per profile in
+// `treeCollapsed` as "id|up" (that person's parents' side) or "id|down" (their children's side).
+// It only changes what THIS profile's tree shows; nothing is removed from anyone's family.
+//
+// The branch of X in a direction = people reached through X's parents (up) or children (down)
+// that can't be reached from the focal character any other way. So it never hides the path
+// that connects X to the focal character, and people with no such branch get no toggle.
+function getTreeCollapsed(character) {
+  return Array.isArray(character.treeCollapsed)
+    ? character.treeCollapsed.filter(s => typeof s === "string" && /\|(up|down)$/.test(s))
+    : [];
+}
+
+function treeReach(map, start, blocked) {
+  const seen = new Set();
+  if (!map[start] || blocked.has(start)) return seen;
+  const stack = [start];
+  seen.add(start);
+  while (stack.length) {
+    const n = stack.pop(), d = map[n];
+    if (!d) continue;
+    [...d.parents, ...d.partners, ...d.children].forEach(m => {
+      if (map[m] && !seen.has(m) && !blocked.has(m)) { seen.add(m); stack.push(m); }
+    });
+  }
+  return seen;
+}
+
+function treeBranchOf(map, focalKey, x, dir, _sideCache) {
+  if (x === focalKey || !map[x]) return null;
+  const side = _sideCache?.get(x) || treeReach(map, focalKey, new Set([x]));
+  _sideCache?.set(x, side);
+  const seeds = (dir === "up" ? map[x].parents : map[x].children).filter(n => map[n] && !side.has(n));
+  if (!seeds.length) return null;
+  const blocked = new Set([x, ...side]);
+  const out = new Set();
+  seeds.forEach(s => treeReach(map, s, blocked).forEach(n => out.add(n)));
+  out.delete(focalKey);
+  return out.size ? out : null;
+}
+
+// Effective tree with this profile's collapsed branches taken out.
+// Returns { eff, map (what gets drawn/listed), hidden: Set, collapsed: [{ id, dir, count }] }
+function buildVisibleTree(character, allChars) {
+  const eff = buildEffectiveTree(character, allChars);
+  const full = eff.map, focalKey = character.id;
+  const hidden = new Set(), collapsed = [];
+  const sideCache = new Map();
+  getTreeCollapsed(character).forEach(entry => {
+    const cut = entry.lastIndexOf("|");
+    const id = entry.slice(0, cut), dir = entry.slice(cut + 1);
+    const br = treeBranchOf(full, focalKey, id, dir, sideCache);
+    if (!br) return;                           // stale entry: nothing hangs there any more
+    collapsed.push({ id, dir, count: br.size });
+    br.forEach(n => hidden.add(n));
+  });
+  // a collapsed person that is itself inside another collapsed branch stays hidden
+  const map = {};
+  Object.entries(full).forEach(([k, v]) => {
+    if (hidden.has(k)) return;
+    const keep = a => a.filter(n => !hidden.has(n));
+    map[k] = { parents: keep(v.parents), partners: keep(v.partners), children: keep(v.children) };
+  });
+  return { eff, map, hidden, collapsed: collapsed.filter(c => !hidden.has(c.id)), sideCache, focalKey };
+}
+
+async function toggleTreeBranch(charId, nodeId, dir) {
+  const chars = getCharacters();
+  const c = chars.find(x => x.id === charId);
+  if (!c) return;
+  const key = `${nodeId}|${dir}`;
+  const list = getTreeCollapsed(c);
+  c.treeCollapsed = list.includes(key) ? list.filter(s => s !== key) : [...list, key];
+  c.updatedAt = new Date().toISOString();
+  await saveCharacters(chars);
+  if (!_treeEditMode) showTreeDefaultSidebar(charId);
+  redrawTree(charId);
+}
+
+async function setCharDeceased(id, value) {
+  const chars = getCharacters();
+  const c = chars.find(x => x.id === id);
+  if (!c) return;
+  if (value) c.deceased = true; else delete c.deceased;
+  c.updatedAt = new Date().toISOString();
+  await saveCharacters(chars);
+}
+
 async function saveTreeMap(charId, map) {
   const chars = getCharacters();
   const idx   = chars.findIndex(c => c.id === charId);
@@ -1333,8 +1428,9 @@ function showTreeDefaultSidebar(charId) {
   const chars     = getCharacters();
   const character = chars.find(c => c.id === charId);
   if (!character) return;
-  const eff      = buildEffectiveTree(character, chars);
-  const map      = eff.map;
+  const vis      = buildVisibleTree(character, chars);
+  const eff      = vis.eff;
+  const map      = vis.map;
   const focalKey = character.id;
   const byId     = id => chars.find(c => c.id === id);
 
@@ -1392,7 +1488,9 @@ function showTreeDefaultSidebar(charId) {
       <div class="tree-sidebar">
         <p class="tree-sb-title">Family Tree</p>
         <p class="tree-sb-empty">No one on the tree yet.<br>Turn on Edit mode and click the focal node to start.</p>
+        ${treeCollapsedListHtml(vis, chars)}
       </div>`;
+    wireTreeCollapsedList(wrap, charId);
     return;
   }
 
@@ -1436,7 +1534,7 @@ function showTreeDefaultSidebar(charId) {
       <div class="tree-sb-member">
         ${avatarLink}
         <div class="tree-sb-member-info">
-          <div class="tree-sb-name-row">${nameHtml}</div>
+          <div class="tree-sb-name-row">${nameHtml}${person.deceased ? `<span class="tree-sb-dagger" title="Deceased">†</span>` : ""}</div>
           <div class="tree-sb-meta-row">
             <span class="tree-sb-role ${roleClass}">${escHtml(treeRole)}</span>
             ${eff.via[id] ? `<span class="tree-sb-via" title="On this tree because of ${escHtml(eff.via[id].name)}'s profile">via ${escHtml(eff.via[id].name)}</span>` : ""}
@@ -1453,9 +1551,12 @@ function showTreeDefaultSidebar(charId) {
     <div class="tree-sidebar">
       <p class="tree-sb-title">Family Tree</p>
       <div class="tree-sb-members">${rows}</div>
+      ${treeCollapsedListHtml(vis, chars)}
+      ${treeLegendHtml(vis, chars)}
     </div>`;
 
   wirePersonLinks(wrap, charId);
+  wireTreeCollapsedList(wrap, charId);
 
   wrap.querySelectorAll(".tree-sb-add-rel").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -1473,6 +1574,42 @@ function showTreeDefaultSidebar(charId) {
       }, 80);
     });
   });
+}
+
+function treeCollapsedListHtml(vis, chars) {
+  if (!vis.collapsed.length) return "";
+  const nameOf = id => (chars.find(c => c.id === id) || {}).name || "Unnamed";
+  const items = vis.collapsed.map(c => `
+    <div class="tree-sb-collapsed-item">
+      <span>${escHtml(nameOf(c.id))}'s ${c.dir === "up" ? "parents' side" : "children's side"}
+        <span class="tree-sb-collapsed-count">(${c.count} hidden)</span></span>
+      <button type="button" class="tree-sb-expand" data-id="${escHtml(c.id)}" data-dir="${c.dir}">Show</button>
+    </div>`).join("");
+  return `
+    <div class="tree-sb-collapsed">
+      <p class="tree-sb-title">Collapsed on this tree</p>
+      ${items}
+    </div>`;
+}
+
+function wireTreeCollapsedList(wrap, charId) {
+  wrap.querySelectorAll(".tree-sb-expand").forEach(btn => {
+    btn.addEventListener("click", () => toggleTreeBranch(charId, btn.dataset.id, btn.dataset.dir));
+  });
+}
+
+function treeLegendHtml(vis, chars) {
+  const ids = Object.keys(vis.map);
+  const anyDead = ids.some(id => chars.find(c => c.id === id)?.deceased);
+  const anyVia  = ids.some(id => vis.eff.via[id]);
+  const anyFold = vis.collapsed.length || ids.some(id =>
+    treeBranchOf(vis.eff.map, vis.focalKey, id, "up", vis.sideCache) ||
+    treeBranchOf(vis.eff.map, vis.focalKey, id, "down", vis.sideCache));
+  const rows = [];
+  if (anyDead) rows.push(`<span><span class="tree-legend-dead">†</span> greyed out = deceased</span>`);
+  if (anyVia)  rows.push(`<span><span class="tree-legend-via"></span> from another profile's tree</span>`);
+  if (anyFold) rows.push(`<span><span class="tree-legend-chip">▴</span><span class="tree-legend-chip">▾</span> fold away a parents' / children's side (this tree only)</span>`);
+  return rows.length ? `<div class="tree-legend">${rows.join("")}</div>` : "";
 }
 
 function showNodeEditSidebar(charId, nodeId) {
@@ -1540,6 +1677,11 @@ function showNodeEditSidebar(charId, nodeId) {
         <span class="tree-sb-node-name">${escHtml(nodeChar ? (nodeChar.name || "Unnamed") : "(deleted character)")}</span>
         <button class="tree-sb-back" id="tree-sb-back" title="Back">←</button>
       </div>
+      ${nodeChar ? `
+      <label class="tree-sb-check" title="Shown on every family tree this person is on">
+        <input type="checkbox" id="tree-sb-deceased" ${nodeChar.deceased ? "checked" : ""}/>
+        <span>Deceased</span>
+      </label>` : ""}
       ${roleSection("parents",  "Parents",  "tree-sb-role--parent")}
       ${roleSection("partners", "Partners", "tree-sb-role--partner")}
       ${roleSection("children", "Children", "tree-sb-role--child")}
@@ -1549,6 +1691,11 @@ function showNodeEditSidebar(charId, nodeId) {
 
   document.getElementById("tree-sb-back").addEventListener("click", () => {
     showTreeDefaultSidebar(charId);
+  });
+
+  document.getElementById("tree-sb-deceased")?.addEventListener("change", async e => {
+    await setCharDeceased(nodeId, e.target.checked);
+    redrawTree(charId);
   });
 
   wrap.querySelectorAll(".tree-pill-rm").forEach(btn => {
@@ -2042,10 +2189,12 @@ function redrawTree(charId) {
   const character = chars.find(c => c.id === charId);
   if (!character) return;
 
-  const eff      = buildEffectiveTree(character, chars);
-  const map      = eff.map;
+  const vis      = buildVisibleTree(character, chars);
+  const eff      = vis.eff;
+  const map      = vis.map;
   const focalKey = character.id;
   const R        = T.NODE_R;
+  const collapsedKey = new Map(vis.collapsed.map(c => [`${c.id}|${c.dir}`, c.count]));
   const get      = n => map[n] || { parents: [], partners: [], children: [] };
   const { pos, gen, unitOf } = layoutFamilyTree(map, focalKey);
 
@@ -2053,9 +2202,10 @@ function redrawTree(charId) {
   let clipIdN = 0;
   const mkCid = () => `tc${++clipIdN}_${Date.now()}`;
 
-  let defs   = `<defs>`;
+  let defs   = `<defs><filter id="tree-desat"><feColorMatrix type="saturate" values="0"/></filter>`;
   let conns  = ``;
   let nodes_ = ``;
+  let chips  = ``;
   let hasArc = false;
 
   const nameOf = id => (chars.find(c => c.id === id) || {}).name || "Unnamed";
@@ -2076,15 +2226,16 @@ function redrawTree(charId) {
     const href   = getHref(nodeId);
     const init   = (name[0] || "?").toUpperCase();
     const via    = eff.via[nodeId];
-    const lines  = wrapTreeLabel(name, T.LABEL_MAX);
+    const dead   = !!(chars.find(c => c.id === nodeId) || {}).deceased;
+    const lines  = wrapTreeLabel(dead ? `† ${name}` : name, T.LABEL_MAX);
 
     defs += `<clipPath id="${cid}"><circle cx="${x}" cy="${y}" r="${r}"/></clipPath>`;
 
     const imgEl = img
-      ? `<image href="${escHtml(img)}" x="${x-r}" y="${y-r}" width="${r*2}" height="${r*2}" clip-path="url(#${cid})" preserveAspectRatio="xMidYMid slice"/>`
+      ? `<image href="${escHtml(img)}" x="${x-r}" y="${y-r}" width="${r*2}" height="${r*2}" clip-path="url(#${cid})" preserveAspectRatio="xMidYMid slice"${dead ? ` filter="url(#tree-desat)" opacity="0.6"` : ""}/>`
       : `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central"
            font-family="Cormorant Garamond,serif" font-size="${Math.round(r*0.85)}"
-           fill="var(--ink-light)">${escHtml(init)}</text>`;
+           fill="var(--ink-light)"${dead ? ` opacity="0.6"` : ""}>${escHtml(init)}</text>`;
 
     // dashed ring = this person is on the tree only because of another profile
     const ring = isFocal ? `stroke="var(--ink)" stroke-width="2.5"`
@@ -2095,7 +2246,8 @@ function redrawTree(charId) {
     const dataEdit   = _treeEditMode ? `data-editnode="${escHtml(nodeId)}"` : "";
     const dataHref   = (!_treeEditMode && href) ? `data-href="${escHtml(href)}"` : "";
     const dataPerson = (!_treeEditMode && !href && !isFocal) ? `data-person-id="${escHtml(nodeId)}"` : "";
-    const tip        = via ? `<title>${escHtml(name)} — from ${escHtml(via.name)}'s tree</title>` : "";
+    const tipText    = [name + (dead ? " (deceased)" : ""), via ? `from ${via.name}'s tree` : ""].filter(Boolean).join(" — ");
+    const tip        = (via || dead) ? `<title>${escHtml(tipText)}</title>` : "";
 
     const badge = _treeEditMode ? `
       <circle cx="${x+r-4}" cy="${y-r+4}" r="10" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
@@ -2108,13 +2260,34 @@ function redrawTree(charId) {
     ).join("");
     const labelEl = `<text x="${x}" y="${labelY}" text-anchor="middle"
         font-family="DM Sans,sans-serif" font-size="12" font-weight="${isFocal ? '600' : '400'}"
-        fill="${isFocal ? 'var(--ink)' : 'var(--ink-mid)'}"
+        fill="${isFocal ? 'var(--ink)' : dead ? 'var(--ink-light)' : 'var(--ink-mid)'}"
         stroke="var(--surface)" stroke-width="4" stroke-linejoin="round" paint-order="stroke">${tspans}</text>`;
 
+    // fold toggles: ▴ top-left = parents' side, ▾ bottom-left = children's side
+    ["up", "down"].forEach(dir => {
+      const k = `${nodeId}|${dir}`;
+      const hiddenN = collapsedKey.get(k);
+      const br = hiddenN ? null : treeBranchOf(eff.map, focalKey, nodeId, dir, vis.sideCache);
+      if (!hiddenN && !br) return;
+      const cxp = x - r * 0.72, cyp = dir === "up" ? y - r * 0.72 : y + r * 0.72;
+      const side = dir === "up" ? "parents' side" : "children's side";
+      const title = hiddenN
+        ? `Show ${name}'s ${side} (${hiddenN} hidden on this tree)`
+        : `Hide ${name}'s ${side} on this tree (${br.size} ${br.size === 1 ? "person" : "people"})`;
+      const label = hiddenN ? `+${hiddenN}` : (dir === "up" ? "▴" : "▾");
+      chips += `
+        <g class="tree-fold${hiddenN ? " tree-fold--on" : ""}" data-fold-id="${escHtml(nodeId)}" data-fold-dir="${dir}" style="cursor:pointer">
+          <title>${escHtml(title)}</title>
+          <circle cx="${cxp}" cy="${cyp}" r="10"/>
+          <text x="${cxp}" y="${cyp}" text-anchor="middle" dominant-baseline="central"
+            font-family="DM Sans,sans-serif" font-size="${hiddenN ? 9 : 10}" font-weight="600">${escHtml(label)}</text>
+        </g>`;
+    });
+
     return `
-      <g class="tree-node" ${cursor} ${dataEdit} ${dataHref} ${dataPerson}>
+      <g class="tree-node${dead ? " tree-node--dead" : ""}" ${cursor} ${dataEdit} ${dataHref} ${dataPerson}>
         ${tip}
-        <circle cx="${x}" cy="${y}" r="${r}" fill="var(--card)" ${ring}/>
+        <circle cx="${x}" cy="${y}" r="${r}" fill="${dead ? 'var(--surface)' : 'var(--card)'}" ${ring}/>
         ${imgEl}
         ${badge}
         ${labelEl}
@@ -2220,13 +2393,20 @@ function redrawTree(charId) {
     h: (maxY - minY) + 2 * (R + 4) + topPad + botPad,
   };
 
-  svg.innerHTML = defs + conns + nodes_ + emptyHint;
+  svg.innerHTML = defs + conns + nodes_ + chips + emptyHint;
   if (!_treeTouched || !_treeView) fitTreeView(); else applyTreeView();
 
   svg.querySelectorAll("[data-href]").forEach(el => {
     el.addEventListener("click", () => window.location.href = el.getAttribute("data-href"));
   });
   wirePersonLinks(svg, charId);
+
+  svg.querySelectorAll("[data-fold-id]").forEach(el => {
+    el.addEventListener("click", e => {
+      e.stopPropagation();
+      toggleTreeBranch(charId, el.getAttribute("data-fold-id"), el.getAttribute("data-fold-dir"));
+    });
+  });
 
   if (_treeEditMode) {
     svg.querySelectorAll("[data-editnode]").forEach(el => {
@@ -3151,6 +3331,8 @@ function openEditor(id) {
       ? (c?.links?.[key.split(".")[1]] || "")
       : (c?.[key] || "");
   });
+  const deadBox = document.getElementById("ef-deceased");
+  if (deadBox) deadBox.checked = !!c?.deceased;
   // Merge legacy "history" into the single background box (must run AFTER the loop above)
   if (c?.history && !c.background?.includes(c.history)) {
     const mergedEl = document.getElementById("ef-background");
@@ -3331,6 +3513,8 @@ async function handleFormSubmit(e) {
       customLinks,
       gallery,
     };
+    const deadBox = document.getElementById("ef-deceased");
+    if (deadBox) { if (deadBox.checked) character.deceased = true; else delete character.deceased; }
 
     const characters = getCharacters();
     const isNew = !editingId;
@@ -3645,6 +3829,7 @@ function ensureMiniModal() {
           <label>Age <input type="text" id="mf-age" /></label>
           <label>Birthday <input type="text" id="mf-bday" placeholder="Month Day" /></label>
         </div>
+        <label class="editor-check"><input type="checkbox" id="mf-dead" /> Deceased</label>
         <label class="editor-label-full">Note
           <textarea id="mf-note" rows="4" maxlength="600" placeholder="A few words about them…"></textarea>
         </label>
@@ -3698,7 +3883,8 @@ function showMiniView(c) {
     ? `<img class="mini-avatar" src="${escHtml(img)}" alt="" />`
     : `<div class="mini-avatar mini-avatar-placeholder">${escHtml((c.name?.[0] || "?").toUpperCase())}</div>`;
   const fullName = (c.details || []).find(d => d.key === "fullName")?.value || "";
-  const rows = [["Full name", fullName], ["Age", c.age], ["Birthday", c.birthday], ["Occupation", c.occupation]].filter(r => r[1]);
+  const rows = [["Full name", fullName], ["Age", c.age], ["Birthday", c.birthday], ["Occupation", c.occupation],
+                ["Status", c.deceased ? "Deceased" : ""]].filter(r => r[1]);
   view.innerHTML = `
     <div class="mini-head">
       ${avatar}
@@ -3732,6 +3918,8 @@ function showMiniForm(c) {
   set("mf-age",   c?.age);
   set("mf-bday",  c?.birthday);
   set("mf-note",  c?.overview);
+  const mfDead = document.getElementById("mf-dead");
+  if (mfDead) mfDead.checked = !!c?.deceased;
   document.getElementById("mf-delete").style.display = c ? "" : "none";
 }
 
@@ -3770,6 +3958,7 @@ async function saveMiniProfile(e) {
     overview:   val("mf-note"),
     updatedAt:  now,
   });
+  if (document.getElementById("mf-dead")?.checked) c.deceased = true; else delete c.deceased;
   // Full name lives in Details so it carries over when this becomes a full profile
   const fullName = val("mf-full");
   c.details = (c.details || []).filter(d => d.key !== "fullName");

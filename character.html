@@ -460,6 +460,7 @@
           <tr><td>Birthday</td><td id="char-birthday"></td></tr>
           <tr><td>Heritage</td><td id="char-heritage"></td></tr>
           <tr><td>Occupation</td><td id="char-occupation"></td></tr>
+          <tr id="char-status-row" style="display:none"><td>Status</td><td>Deceased</td></tr>
         </table>
 
         <h2 class="char-section-heading">Appearance</h2>
@@ -709,6 +710,8 @@
           <div class="editor-row">
             <label>Occupation <input type="text" id="ef-occupation" /></label>
           </div>
+          <label class="editor-check"><input type="checkbox" id="ef-deceased" /> Deceased
+            <span class="editor-field-hint">Greys them out on every family tree</span></label>
         </fieldset>
 
         <fieldset class="editor-fieldset">

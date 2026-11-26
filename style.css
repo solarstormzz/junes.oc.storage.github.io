@@ -2420,3 +2420,121 @@ footer {
 }
 
 .backup-undo:hover { color: var(--ink); }
+
+/* ══════════════════════════════════════════
+   FAMILY TREE — deceased + collapsible branches
+══════════════════════════════════════════ */
+
+.editor-check {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.85rem;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.78rem;
+  color: var(--ink-mid);
+  cursor: pointer;
+}
+.editor-check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.editor-check .editor-field-hint { margin: 0 0 0 0.25rem; }
+
+/* fold toggles on the tree canvas */
+.tree-fold circle {
+  fill: var(--card);
+  stroke: var(--border);
+  stroke-width: 1;
+  transition: fill 0.15s, stroke 0.15s;
+}
+.tree-fold text { fill: var(--ink-light); pointer-events: none; }
+.tree-fold:hover circle { stroke: var(--ink-mid); }
+.tree-fold:hover text { fill: var(--ink); }
+.tree-fold--on circle { fill: var(--accent); stroke: var(--accent); }
+.tree-fold--on text { fill: var(--bg); }
+.tree-fold--on:hover circle { fill: var(--ink); stroke: var(--ink); }
+.tree-fold--on:hover text { fill: var(--bg); }
+
+/* sidebar bits */
+.tree-sb-dagger {
+  font-size: 0.8rem;
+  color: var(--ink-light);
+  margin-left: 0.3rem;
+  flex-shrink: 0;
+}
+
+.tree-sb-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.78rem;
+  color: var(--ink-mid);
+  cursor: pointer;
+}
+.tree-sb-check input { accent-color: var(--accent); margin: 0; }
+
+.tree-sb-collapsed {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+.tree-sb-collapsed-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.75rem;
+  color: var(--ink-mid);
+  line-height: 1.4;
+}
+.tree-sb-collapsed-count { color: var(--ink-light); font-style: italic; }
+.tree-sb-expand {
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--ink-mid);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, color 0.15s;
+}
+.tree-sb-expand:hover { background: var(--bg); color: var(--ink); }
+
+.tree-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.68rem;
+  color: var(--ink-light);
+  line-height: 1.45;
+}
+.tree-legend-dead { font-size: 0.8rem; margin-right: 0.15rem; }
+.tree-legend-via {
+  display: inline-block;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--ink-light);
+  vertical-align: -2px;
+  margin-right: 0.2rem;
+}
+.tree-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px; height: 15px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 0.55rem;
+  margin-right: 0.15rem;
+  vertical-align: -3px;
+}
