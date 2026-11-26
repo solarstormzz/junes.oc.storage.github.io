@@ -442,7 +442,7 @@
   // ════════════════════════════════════════════════════════════════════
   // CHARACTER PAGE: remember the Overview tab in the URL, back-to-top
   // ════════════════════════════════════════════════════════════════════
-  const OV_TABS = ["overview", "details", "relationships", "tree", "stories"];
+  const OV_TABS = ["overview", "details", "relationships", "tree", "timeline", "stories"];
 
   function initTabHash() {
     if (!document.getElementById("tab-overview")) return;

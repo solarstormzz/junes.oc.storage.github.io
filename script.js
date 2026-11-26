@@ -303,6 +303,13 @@ function purgeCharId(chars, id, deletedName) {
       if (x.characterIds) x.characterIds = x.characterIds.filter(i => i !== id);
     });
     if (Array.isArray(c.treeCollapsed)) c.treeCollapsed = c.treeCollapsed.filter(k => !k.startsWith(id + "|"));
+    // timeline points keep their own relationship / family snapshots
+    (c.timeline || []).forEach(p => {
+      (p.relationships || []).forEach(r => {
+        if (r.charId === id) { r.charId = null; r.name = deletedName || r.name || ""; }
+      });
+      if (p.tree) roles.forEach(r => { p.tree[r] = (p.tree[r] || []).filter(i => i !== id); });
+    });
     if (c.treeData && typeof c.treeData === "object") {
       delete c.treeData[id];
       Object.values(c.treeData).forEach(nd => roles.forEach(r => { nd[r] = (nd[r] || []).filter(i => i !== id); }));
@@ -438,6 +445,28 @@ function setBackupMsg(text, isError) {
 const UNSAFE_URL = /^\s*(javascript|vbscript|data:text\/html)/i;
 const cleanUrl = u => (typeof u === "string" && !UNSAFE_URL.test(u)) ? u : "";
 
+function normalizeTimeline(list) {
+  if (!Array.isArray(list)) return [];
+  const roles = ["parents", "partners", "children"];
+  return list.filter(p => p && typeof p === "object" && !Array.isArray(p)).map(p => {
+    const q = { ...p };
+    q.id = (typeof q.id === "string" && q.id.trim()) ? q.id : generateId();
+    q.dir = q.dir === "future" ? "future" : "past";
+    q.unit = ["days", "months", "years"].includes(q.unit) ? q.unit : "years";
+    q.n = Number.isFinite(Number(q.n)) && Number(q.n) > 0 ? Number(q.n) : 1;
+    q.image = cleanUrl(q.image);
+    ["label", "name", "pronouns", "age", "note"].forEach(k => { q[k] = typeof q[k] === "string" ? q[k] : ""; });
+    if (q.tree && typeof q.tree === "object" && !Array.isArray(q.tree)) {
+      q.tree = { ...q.tree };
+      roles.forEach(r => { q.tree[r] = Array.isArray(q.tree[r]) ? q.tree[r].filter(x => typeof x === "string") : []; });
+    } else q.tree = null;
+    q.relationships = Array.isArray(q.relationships)
+      ? q.relationships.filter(x => x && typeof x === "object").map(x => ({ ...x, link: cleanUrl(x.link) }))
+      : null;
+    return q;
+  });
+}
+
 function normalizeImported(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   if (typeof raw.name !== "string" || !raw.name.trim()) return null;
@@ -462,6 +491,7 @@ function normalizeImported(raw) {
   c.relationships = objs(c.relationships).map(x => ({ ...x, link: cleanUrl(x.link) }));
   c.details       = objs(c.details);
   c.stories       = objs(c.stories);
+  if (c.timeline !== undefined) c.timeline = normalizeTimeline(c.timeline);
   [...c.gallery, ...c.stories].forEach(x => { if (x.characterIds && !Array.isArray(x.characterIds)) delete x.characterIds; });
   return c;
 }
@@ -657,10 +687,7 @@ function loadCharacterPage() {
     return;
   }
 
-  setText("char-name",       character.name);
   setText("char-fandom",     character.fandom);
-  setText("char-pronouns",   character.pronouns);
-  setText("char-age",        character.age);
   setText("char-birthday",   character.birthday);
   setText("char-heritage",   character.heritage);
   setText("char-occupation", character.occupation);
@@ -672,13 +699,15 @@ function loadCharacterPage() {
   renderBackgroundHistory(character.background, character.history);
   setFormattedText("char-overview", character.overview);
 
-  renderRefCarousel(character);
+  // name / pronouns / age / ref image / relationships / tree: shown as of the timeline's current
+  // moment (the real profile when the timeline is on "Now")
+  renderViewState(character);
+  try { window.TL && window.TL.render && window.TL.render(character); } catch (err) { console.error("timeline:", err); }
 
   renderGallery(character.gallery || [], id);
   renderOtherArt(character.otherArt || []);
   document.title = (character.name || "Character") + " — Character Sheet";
 
-  renderRelationships(character.relationships || [], id);
   renderDetails(character.details || [], character, id);
 
   // loadCharacterPage() runs again after every edit — only attach listeners the first time,
@@ -710,6 +739,26 @@ function loadCharacterPage() {
     url.searchParams.delete("edit");
     window.history.replaceState({}, "", url.toString());
     openCharPageEditor(id);
+  }
+}
+
+// The parts of the page that the timeline can change. `character` is the real, saved profile;
+// when the timeline previews another moment, a throw-away copy is shown instead.
+let _lastViewKey = "now";
+function renderViewState(character) {
+  let view = character;
+  try { view = (window.TL && window.TL.viewChar && window.TL.viewChar(character)) || character; }
+  catch (err) { console.error("timeline:", err); }
+  const key = view._tlKey || "now";
+  if (key !== _lastViewKey) { _lastViewKey = key; _refIdx = 0; }
+  setText("char-name",     view.name);
+  setText("char-pronouns", view.pronouns);
+  setText("char-age",      view.age);
+  renderRefCarousel(view);
+  renderRelationships(view.relationships || [], character.id);
+  if (document.getElementById("tree-svg")) {
+    if (!_treeEditMode) showTreeDefaultSidebar(character.id);
+    redrawTree(character.id);
   }
 }
 
@@ -832,6 +881,7 @@ function initOverviewTabs(charId) {
     details:       document.getElementById("tab-details"),
     relationships: document.getElementById("tab-relationships"),
     tree:          document.getElementById("tab-tree"),
+    timeline:      document.getElementById("tab-timeline"),
     stories:       document.getElementById("tab-stories"),
   };
   const panels = {
@@ -839,6 +889,7 @@ function initOverviewTabs(charId) {
     details:       document.getElementById("panel-details"),
     relationships: document.getElementById("panel-relationships"),
     tree:          document.getElementById("panel-tree"),
+    timeline:      document.getElementById("panel-timeline"),
     stories:       document.getElementById("panel-stories"),
   };
   const editRelBtn      = document.getElementById("edit-relationships-btn");
@@ -867,6 +918,7 @@ function initOverviewTabs(charId) {
   tabs.details?.addEventListener("click",       () => activate("details"));
   tabs.relationships?.addEventListener("click", () => activate("relationships"));
   tabs.tree?.addEventListener("click",          () => activate("tree"));
+  tabs.timeline?.addEventListener("click",      () => activate("timeline"));
   tabs.stories?.addEventListener("click",       () => activate("stories"));
 
   addStoryBtn?.addEventListener("click", () => openStoryEditor(charId, null));
@@ -1200,6 +1252,21 @@ function buildEffectiveTree(character, allChars) {
 
   // ── own tree ──
   const ownTm = getTreeMap(character);
+  // Timeline preview only: `_tlTree` is set on a throw-away copy of the character (never saved).
+  // It replaces the focal person's own parents / partners / children for that moment in time.
+  const tlTree = character._tlTree || null;
+  if (tlTree) {
+    const roles3 = ["parents", "partners", "children"];
+    const mk = () => ({ parents: [], partners: [], children: [] });
+    // work on copies: getTreeMap hands back the stored arrays themselves
+    Object.keys(ownTm).forEach(k => { const v = ownTm[k]; ownTm[k] = { parents: [...v.parents], partners: [...v.partners], children: [...v.children] }; });
+    Object.entries(ownTm).forEach(([k, v]) => { if (k !== focalId) roles3.forEach(r => { v[r] = v[r].filter(x => x !== focalId); }); });
+    const me = ownTm[focalId] = mk();
+    roles3.forEach(r => { me[r] = [...new Set((tlTree[r] || []).filter(x => x && x !== focalId))]; });
+    me.parents.forEach(p  => { const n = ownTm[p] || (ownTm[p] = mk()); if (!n.children.includes(focalId)) n.children.push(focalId); });
+    me.partners.forEach(p => { const n = ownTm[p] || (ownTm[p] = mk()); if (!n.partners.includes(focalId)) n.partners.push(focalId); });
+    me.children.forEach(c => { const n = ownTm[c] || (ownTm[c] = mk()); if (!n.parents.includes(focalId)) n.parents.push(focalId); });
+  }
   Object.keys(ownTm).forEach(k => { if (alive(k)) ensure(k); });
   edgesFrom(ownTm).forEach(([t, a, b]) => addEdge(t, a, b));
   const ownNodes = new Set(Object.keys(map));
@@ -1214,8 +1281,21 @@ function buildEffectiveTree(character, allChars) {
     if (!mentions) return;
     const from = { id: c.id, name: c.name || "Unnamed" };
     Object.keys(theirs).forEach(k => { if (alive(k)) ensure(k); });
-    edgesFrom(theirs).forEach(([t, a, b]) => { if (addEdge(t, a, b)) inherited.push({ type: t, a, b, from }); });
+    edgesFrom(theirs).forEach(([t, a, b]) => {
+      // in a timeline preview the point's own list decides who is directly linked to the focal person
+      if (tlTree && (a === focalId || b === focalId)) return;
+      if (addEdge(t, a, b)) inherited.push({ type: t, a, b, from });
+    });
   });
+
+  // timeline preview: drop everybody who is no longer connected to the focal person
+  if (tlTree) {
+    ensure(focalId);
+    const reach = treeReach(map, focalId, new Set());
+    Object.keys(map).forEach(k => { if (!reach.has(k)) delete map[k]; });
+    Object.values(map).forEach(nd => ["parents", "partners", "children"].forEach(r => { nd[r] = nd[r].filter(x => reach.has(x)); }));
+    for (let i = inherited.length - 1; i >= 0; i--) if (!reach.has(inherited[i].a) || !reach.has(inherited[i].b)) inherited.splice(i, 1);
+  }
 
   const inheritedByNode = {};
   const inh = n => inheritedByNode[n] || (inheritedByNode[n] = { parents: [], partners: [], children: [] });
@@ -1305,6 +1385,14 @@ function buildVisibleTree(character, allChars) {
   return { eff, map, hidden, collapsed: collapsed.filter(c => !hidden.has(c.id)), sideCache, focalKey };
 }
 
+// Read-only list of characters for DISPLAY. While the timeline previews another moment,
+// this person is swapped for a throw-away copy. Never pass the result to saveCharacters().
+function getViewCharacters() {
+  const chars = getCharacters();
+  try { return (window.TL && window.TL.viewChars && window.TL.viewChars(chars)) || chars; }
+  catch (err) { console.error("timeline:", err); return chars; }
+}
+
 async function toggleTreeBranch(charId, nodeId, dir) {
   const chars = getCharacters();
   const c = chars.find(x => x.id === charId);
@@ -1390,12 +1478,14 @@ function renderTree(charId) {
   });
 
   document.getElementById("tree-edit-toggle").addEventListener("change", function() {
+    if (this.checked && window.TL && window.TL.blockEdit && window.TL.blockEdit()) { this.checked = false; return; }
     _treeEditMode = this.checked;
     const hint = document.getElementById("tree-edit-hint");
     if (hint) hint.style.opacity = _treeEditMode ? "1" : "0";
     if (!_treeEditMode) showTreeDefaultSidebar(charId);
     redrawTree(charId);
   });
+  try { window.TL && window.TL.afterTreeRender && window.TL.afterTreeRender(); } catch (_) {}
 }
 
 // FIX 4: helper — remove a node entirely from the map if it becomes empty
@@ -1425,7 +1515,7 @@ function pruneTreeMap(map, focalKey) {
 function showTreeDefaultSidebar(charId) {
   const wrap = document.getElementById("tree-sidebar-wrap");
   if (!wrap) return;
-  const chars     = getCharacters();
+  const chars     = getViewCharacters();
   const character = chars.find(c => c.id === charId);
   if (!character) return;
   const vis      = buildVisibleTree(character, chars);
@@ -2185,7 +2275,7 @@ function wireTreePanZoom(svg) {
 function redrawTree(charId) {
   const svg = document.getElementById("tree-svg");
   if (!svg) return;
-  const chars     = getCharacters();
+  const chars     = getViewCharacters();
   const character = chars.find(c => c.id === charId);
   if (!character) return;
 
@@ -2554,6 +2644,7 @@ let relEditingCharId = null;
 function openRelationshipEditor(charId) {
   const overlay = document.getElementById("rel-editor-overlay");
   if (!overlay) return;
+  if (window.TL && window.TL.blockEdit && window.TL.blockEdit()) return;
   relEditingCharId = charId;
   const characters = getCharacters();
   const character  = characters.find(c => c.id === charId);
@@ -3091,6 +3182,7 @@ async function handleOtherArtFormSubmit(e) {
 }
 
 function openCharPageEditor(id) {
+  if (window.TL && window.TL.blockEdit && window.TL.blockEdit()) return;
   openEditor(id);
 }
 
