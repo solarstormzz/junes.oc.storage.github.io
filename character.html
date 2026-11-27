@@ -13,7 +13,6 @@
     rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="features.css" />
-  <link rel="stylesheet" href="timeline.css" />
   <style>
     .page {
       padding: 2.5rem 3rem;
@@ -445,8 +444,6 @@
   </nav>
 
   <div id="info" class="page">
-    <!-- Timeline scrubber (filled in by timeline.js; hidden until the character has timeline points) -->
-    <div id="tl-bar" class="tl-bar" style="display:none"></div>
 
     <div class="char-sheet">
 
@@ -496,6 +493,7 @@
           <button id="edit-relationships-btn" class="rel-edit-trigger" title="Edit relationships" style="display:none">Edit</button>
           <button id="edit-details-btn"       class="rel-edit-trigger" title="Edit details"       style="display:none">Edit</button>
           <button id="add-story-btn"          class="rel-edit-trigger" title="Add a story"        style="display:none">＋ Add</button>
+          <button id="add-timeline-btn"       class="rel-edit-trigger" title="Add a timeline point" style="display:none">＋ Add</button>
         </div>
 
         <div id="panel-overview" class="overview-panel">
@@ -865,7 +863,6 @@
 
   <script src="script.js"></script>
   <script src="features.js"></script>
-  <script src="timeline.js"></script>
   <script>
     document.getElementById("rel-editor-cancel")
       ?.addEventListener("click", () => closeRelationshipEditor());

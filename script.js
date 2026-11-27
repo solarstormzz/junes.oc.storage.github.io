@@ -304,11 +304,12 @@ function purgeCharId(chars, id, deletedName) {
     });
     if (Array.isArray(c.treeCollapsed)) c.treeCollapsed = c.treeCollapsed.filter(k => !k.startsWith(id + "|"));
     // timeline points keep their own relationship / family snapshots
-    (c.timeline || []).forEach(p => {
+    [...(c.timeline || []), ...(c.timelineNow && c.timelineNow.data ? [c.timelineNow.data] : [])].forEach(p => {
       (p.relationships || []).forEach(r => {
         if (r.charId === id) { r.charId = null; r.name = deletedName || r.name || ""; }
       });
       if (p.tree) roles.forEach(r => { p.tree[r] = (p.tree[r] || []).filter(i => i !== id); });
+      purgeTlData(p, id, deletedName, roles);
     });
     if (c.treeData && typeof c.treeData === "object") {
       delete c.treeData[id];
@@ -445,6 +446,34 @@ function setBackupMsg(text, isError) {
 const UNSAFE_URL = /^\s*(javascript|vbscript|data:text\/html)/i;
 const cleanUrl = u => (typeof u === "string" && !UNSAFE_URL.test(u)) ? u : "";
 
+// removes a deleted character from one timeline snapshot's tree map / deceased list
+function purgeTlData(p, id, deletedName, roles) {
+  if (p.treeMap && typeof p.treeMap === "object") {
+    delete p.treeMap[id];
+    Object.values(p.treeMap).forEach(nd => roles.forEach(r => { nd[r] = (nd[r] || []).filter(i => i !== id); }));
+  }
+  if (p.dead) delete p.dead[id];
+}
+
+function normalizeTlTreeMap(m) {
+  if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+  const roles = ["parents", "partners", "children"], out = {};
+  Object.keys(m).forEach(k => {
+    const v = m[k] || {};
+    out[k] = {};
+    roles.forEach(r => { out[k][r] = Array.isArray(v[r]) ? v[r].filter(x => typeof x === "string") : []; });
+  });
+  return out;
+}
+function normalizeTlExtras(q) {
+  q.treeMap = normalizeTlTreeMap(q.treeMap);
+  q.dead = q.dead && typeof q.dead === "object" && !Array.isArray(q.dead)
+    ? Object.fromEntries(Object.entries(q.dead).filter(([, v]) => v === true)) : {};
+  q.people = q.people && typeof q.people === "object" && !Array.isArray(q.people)
+    ? Object.fromEntries(Object.entries(q.people).filter(([, v]) => typeof v === "string")) : {};
+  return q;
+}
+
 function normalizeTimeline(list) {
   if (!Array.isArray(list)) return [];
   const roles = ["parents", "partners", "children"];
@@ -462,8 +491,8 @@ function normalizeTimeline(list) {
     } else q.tree = null;
     q.relationships = Array.isArray(q.relationships)
       ? q.relationships.filter(x => x && typeof x === "object").map(x => ({ ...x, link: cleanUrl(x.link) }))
-      : null;
-    return q;
+      : [];
+    return normalizeTlExtras(q);
   });
 }
 
@@ -494,7 +523,17 @@ function normalizeImported(raw) {
   if (c.timeline !== undefined) c.timeline = normalizeTimeline(c.timeline);
   if (c.timelineNow !== undefined) {
     const y = c.timelineNow && typeof c.timelineNow.year === "string" ? c.timelineNow.year.trim() : "";
-    if (y) c.timelineNow = { year: y }; else delete c.timelineNow;
+    const raw = c.timelineNow || {};
+    const data = raw.data && typeof raw.data === "object" ? raw.data : null;
+    if (data) {
+      const d = { ...data };
+      d.image = cleanUrl(d.image);
+      ["name", "pronouns", "age", "note"].forEach(k => { d[k] = typeof d[k] === "string" ? d[k] : ""; });
+      d.relationships = Array.isArray(d.relationships)
+        ? d.relationships.filter(x => x && typeof x === "object").map(x => ({ ...x, link: cleanUrl(x.link) })) : [];
+      c.timelineNow = { year: y, data: normalizeTlExtras(d) };
+    } else if (y) c.timelineNow = { year: y };
+    else delete c.timelineNow;
   }
   [...c.gallery, ...c.stories].forEach(x => { if (x.characterIds && !Array.isArray(x.characterIds)) delete x.characterIds; });
   return c;
@@ -703,8 +742,6 @@ function loadCharacterPage() {
   renderBackgroundHistory(character.background, character.history);
   setFormattedText("char-overview", character.overview);
 
-  // name / pronouns / age / ref image / relationships / tree: shown as of the timeline's current
-  // moment (the real profile when the timeline is on "Now")
   renderViewState(character);
   try { window.TL && window.TL.render && window.TL.render(character); } catch (err) { console.error("timeline:", err); }
 
@@ -748,13 +785,8 @@ function loadCharacterPage() {
 
 // The parts of the page that the timeline can change. `character` is the real, saved profile;
 // when the timeline previews another moment, a throw-away copy is shown instead.
-let _lastViewKey = "now";
 function renderViewState(character) {
-  let view = character;
-  try { view = (window.TL && window.TL.viewChar && window.TL.viewChar(character)) || character; }
-  catch (err) { console.error("timeline:", err); }
-  const key = view._tlKey || "now";
-  if (key !== _lastViewKey) { _lastViewKey = key; _refIdx = 0; }
+  const view = character;
   setText("char-name",     view.name);
   setText("char-pronouns", view.pronouns);
   setText("char-age",      view.age);
@@ -900,9 +932,11 @@ function initOverviewTabs(charId) {
   const editDetailsBtn  = document.getElementById("edit-details-btn");
   const editOverviewBtn = document.getElementById("edit-overview-btn");
   const addStoryBtn     = document.getElementById("add-story-btn");
+  const addTimelineBtn  = document.getElementById("add-timeline-btn");
   if (editRelBtn)     editRelBtn.style.display     = "none";
   if (editDetailsBtn) editDetailsBtn.style.display = "none";
   if (addStoryBtn)    addStoryBtn.style.display    = "none";
+  if (addTimelineBtn) addTimelineBtn.style.display = "none";
   // overview edit btn is visible by default (overview tab starts active)
 
   function activate(key) {
@@ -914,6 +948,7 @@ function initOverviewTabs(charId) {
     if (editDetailsBtn)  editDetailsBtn.style.display  = key === "details"       ? "" : "none";
     if (editOverviewBtn) editOverviewBtn.style.display = key === "overview"      ? "" : "none";
     if (addStoryBtn)     addStoryBtn.style.display     = key === "stories"       ? "" : "none";
+    if (addTimelineBtn)  addTimelineBtn.style.display  = key === "timeline"      ? "" : "none";
     if (key === "tree")    renderTree(charId);
     if (key === "stories") renderStories(charId);
   }
@@ -926,6 +961,7 @@ function initOverviewTabs(charId) {
   tabs.stories?.addEventListener("click",       () => activate("stories"));
 
   addStoryBtn?.addEventListener("click", () => openStoryEditor(charId, null));
+  addTimelineBtn?.addEventListener("click", () => window.TL && window.TL.openEditor(null));
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -1256,21 +1292,6 @@ function buildEffectiveTree(character, allChars) {
 
   // ── own tree ──
   const ownTm = getTreeMap(character);
-  // Timeline preview only: `_tlTree` is set on a throw-away copy of the character (never saved).
-  // It replaces the focal person's own parents / partners / children for that moment in time.
-  const tlTree = character._tlTree || null;
-  if (tlTree) {
-    const roles3 = ["parents", "partners", "children"];
-    const mk = () => ({ parents: [], partners: [], children: [] });
-    // work on copies: getTreeMap hands back the stored arrays themselves
-    Object.keys(ownTm).forEach(k => { const v = ownTm[k]; ownTm[k] = { parents: [...v.parents], partners: [...v.partners], children: [...v.children] }; });
-    Object.entries(ownTm).forEach(([k, v]) => { if (k !== focalId) roles3.forEach(r => { v[r] = v[r].filter(x => x !== focalId); }); });
-    const me = ownTm[focalId] = mk();
-    roles3.forEach(r => { me[r] = [...new Set((tlTree[r] || []).filter(x => x && x !== focalId))]; });
-    me.parents.forEach(p  => { const n = ownTm[p] || (ownTm[p] = mk()); if (!n.children.includes(focalId)) n.children.push(focalId); });
-    me.partners.forEach(p => { const n = ownTm[p] || (ownTm[p] = mk()); if (!n.partners.includes(focalId)) n.partners.push(focalId); });
-    me.children.forEach(c => { const n = ownTm[c] || (ownTm[c] = mk()); if (!n.parents.includes(focalId)) n.parents.push(focalId); });
-  }
   Object.keys(ownTm).forEach(k => { if (alive(k)) ensure(k); });
   edgesFrom(ownTm).forEach(([t, a, b]) => addEdge(t, a, b));
   const ownNodes = new Set(Object.keys(map));
@@ -1286,20 +1307,9 @@ function buildEffectiveTree(character, allChars) {
     const from = { id: c.id, name: c.name || "Unnamed" };
     Object.keys(theirs).forEach(k => { if (alive(k)) ensure(k); });
     edgesFrom(theirs).forEach(([t, a, b]) => {
-      // in a timeline preview the point's own list decides who is directly linked to the focal person
-      if (tlTree && (a === focalId || b === focalId)) return;
       if (addEdge(t, a, b)) inherited.push({ type: t, a, b, from });
     });
   });
-
-  // timeline preview: drop everybody who is no longer connected to the focal person
-  if (tlTree) {
-    ensure(focalId);
-    const reach = treeReach(map, focalId, new Set());
-    Object.keys(map).forEach(k => { if (!reach.has(k)) delete map[k]; });
-    Object.values(map).forEach(nd => ["parents", "partners", "children"].forEach(r => { nd[r] = nd[r].filter(x => reach.has(x)); }));
-    for (let i = inherited.length - 1; i >= 0; i--) if (!reach.has(inherited[i].a) || !reach.has(inherited[i].b)) inherited.splice(i, 1);
-  }
 
   const inheritedByNode = {};
   const inh = n => inheritedByNode[n] || (inheritedByNode[n] = { parents: [], partners: [], children: [] });
@@ -1393,8 +1403,7 @@ function buildVisibleTree(character, allChars) {
 // this person is swapped for a throw-away copy. Never pass the result to saveCharacters().
 function getViewCharacters() {
   const chars = getCharacters();
-  try { return (window.TL && window.TL.viewChars && window.TL.viewChars(chars)) || chars; }
-  catch (err) { console.error("timeline:", err); return chars; }
+  return chars;
 }
 
 async function toggleTreeBranch(charId, nodeId, dir) {
@@ -1482,14 +1491,12 @@ function renderTree(charId) {
   });
 
   document.getElementById("tree-edit-toggle").addEventListener("change", function() {
-    if (this.checked && window.TL && window.TL.blockEdit && window.TL.blockEdit()) { this.checked = false; return; }
     _treeEditMode = this.checked;
     const hint = document.getElementById("tree-edit-hint");
     if (hint) hint.style.opacity = _treeEditMode ? "1" : "0";
     if (!_treeEditMode) showTreeDefaultSidebar(charId);
     redrawTree(charId);
   });
-  try { window.TL && window.TL.afterTreeRender && window.TL.afterTreeRender(); } catch (_) {}
 }
 
 // FIX 4: helper — remove a node entirely from the map if it becomes empty
@@ -2648,7 +2655,6 @@ let relEditingCharId = null;
 function openRelationshipEditor(charId) {
   const overlay = document.getElementById("rel-editor-overlay");
   if (!overlay) return;
-  if (window.TL && window.TL.blockEdit && window.TL.blockEdit()) return;
   relEditingCharId = charId;
   const characters = getCharacters();
   const character  = characters.find(c => c.id === charId);
@@ -3186,7 +3192,6 @@ async function handleOtherArtFormSubmit(e) {
 }
 
 function openCharPageEditor(id) {
-  if (window.TL && window.TL.blockEdit && window.TL.blockEdit()) return;
   openEditor(id);
 }
 
@@ -3333,13 +3338,15 @@ function renderIndexSections(container, filter) {
     fandoms[fandom].push(c);
   });
   Object.keys(fandoms).sort().forEach(fandom => {
-    sections.push({ title: fandom, chars: fandoms[fandom] });
+    sections.push({ title: fandom, chars: fandoms[fandom], fandom: true });
   });
 
   let html = sections.map((sec, sIdx) => `
     <section class="char-section" data-section="${sIdx}">
       <div class="char-section-header">
-        <h2 class="char-section-title">${escHtml(sec.title)}</h2>
+        <h2 class="char-section-title">${sec.fandom
+          ? `<a class="char-section-link" href="fandom.html?f=${encodeURIComponent(sec.title)}" title="Open the ${escHtml(sec.title)} page">${escHtml(sec.title)}</a>`
+          : escHtml(sec.title)}</h2>
         <div class="char-section-right">
           <span class="char-section-count">${sec.chars.length} character${sec.chars.length !== 1 ? "s" : ""}</span>
           ${sec.chars.length > 4 ? `
@@ -4189,3 +4196,3616 @@ document.addEventListener("DOMContentLoaded", function () {
       deleteStory(_storyEditingCharId, _storyEditingStoryId);
   });
 });
+
+// ══════════════════════════════════════════════════════════════════════
+// FEATURES.JS — loaded after script.js on every page.
+//   • dark mode toggle          • toast notifications (+ undo for deletes)
+//   • image loading polish      • birthday banner (index)
+//   • "/" search shortcut       • tab-in-URL + back-to-top (character page)
+//   • print / save-as-PDF sheet (character page)
+// Nothing here is required by script.js, so a problem in this file can never
+// stop characters from loading or saving.
+// ══════════════════════════════════════════════════════════════════════
+
+(function () {
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const bootTime = Date.now();
+
+  // ════════════════════════════════════════════════════════════════════
+  // DARK MODE
+  // The saved choice wins; otherwise the system setting. (Each page also has a tiny
+  // inline script in <head> that sets data-theme before first paint, so there's no flash.)
+  // ════════════════════════════════════════════════════════════════════
+  const THEME_KEY = "oc_theme";
+  const systemDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+  function savedTheme() { try { return localStorage.getItem(THEME_KEY); } catch (_) { return null; } }
+  function currentTheme() { return document.documentElement.dataset.theme === "dark" ? "dark" : "light"; }
+
+  function setTheme(t, save) {
+    document.documentElement.dataset.theme = t;
+    if (save) { try { localStorage.setItem(THEME_KEY, t); } catch (_) {} }
+    updateToggle();
+  }
+
+  function updateToggle() {
+    const b = document.getElementById("theme-toggle");
+    if (!b) return;
+    const dark = currentTheme() === "dark";
+    b.textContent = dark ? "☀" : "☾";
+    b.title = dark ? "Switch to light mode" : "Switch to dark mode";
+    b.setAttribute("aria-label", b.title);
+  }
+
+  function injectThemeToggle() {
+    if (document.getElementById("theme-toggle")) return;
+    const host = $(".nav-right") || $(".char-nav");
+    if (!host) return;
+    const b = document.createElement("button");
+    b.id = "theme-toggle";
+    b.type = "button";
+    b.className = "nav-settings-btn theme-toggle";
+    b.addEventListener("click", () => {
+      const root = document.documentElement;
+      root.classList.add("theme-anim");
+      setTheme(currentTheme() === "dark" ? "light" : "dark", true);
+      setTimeout(() => root.classList.remove("theme-anim"), 400);
+    });
+    const dot = host.querySelector("#sync-status");
+    if (dot) host.insertBefore(b, dot); else host.appendChild(b);
+    updateToggle();
+  }
+
+  if (!document.documentElement.dataset.theme) {
+    setTheme(savedTheme() || (systemDark && systemDark.matches ? "dark" : "light"), false);
+  }
+  if (systemDark && systemDark.addEventListener) {
+    systemDark.addEventListener("change", e => { if (!savedTheme()) setTheme(e.matches ? "dark" : "light", false); });
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // TOASTS
+  // toast(message, { type: info|success|warn|error, duration, key, action:{label,onClick} })
+  // ════════════════════════════════════════════════════════════════════
+  const keyed = new Map();
+  let container = null;
+
+  function ensureContainer() {
+    if (container && document.body.contains(container)) return container;
+    container = document.createElement("div");
+    container.id = "toast-container";
+    container.setAttribute("aria-live", "polite");
+    document.body.appendChild(container);
+    return container;
+  }
+
+  function toast(message, o) {
+    o = o || {};
+    message = String(message == null ? "" : message);
+    const type = o.type || "info";
+    if (o.key && keyed.has(o.key)) keyed.get(o.key).dismiss(true);
+
+    const c = ensureContainer();
+    const el = document.createElement("div");
+    el.className = "toast toast--" + type;
+    el.setAttribute("role", type === "error" ? "alert" : "status");
+
+    const text = document.createElement("span");
+    text.className = "toast-msg";
+    text.textContent = message;
+    el.appendChild(text);
+
+    let timer = null, gone = false;
+    const dismiss = instant => {
+      if (gone) return;
+      gone = true;
+      clearTimeout(timer);
+      if (o.key && keyed.get(o.key) === el) keyed.delete(o.key);
+      el.classList.remove("show");
+      if (instant) el.remove(); else setTimeout(() => el.remove(), 250);
+    };
+    el.dismiss = dismiss;
+
+    if (o.action) {
+      const a = document.createElement("button");
+      a.type = "button";
+      a.className = "toast-action";
+      a.textContent = o.action.label;
+      a.addEventListener("click", () => { dismiss(); try { o.action.onClick(); } catch (e) { console.error(e); } });
+      el.appendChild(a);
+    }
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "toast-close";
+    x.setAttribute("aria-label", "Dismiss");
+    x.textContent = "✕";
+    x.addEventListener("click", () => dismiss());
+    el.appendChild(x);
+
+    c.appendChild(el);
+    while (c.children.length > 4) c.firstElementChild.remove();
+    if (o.key) keyed.set(o.key, el);
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("show")));
+
+    const dur = o.duration != null ? o.duration : Math.min(10000, 3200 + message.length * 45);
+    if (dur > 0) {
+      timer = setTimeout(dismiss, dur);
+      el.addEventListener("mouseenter", () => clearTimeout(timer));
+      el.addEventListener("mouseleave", () => { if (!gone) timer = setTimeout(dismiss, 1800); });
+    }
+    return el;
+  }
+  window.toast = toast;
+
+  // Every alert() in the site becomes a non-blocking toast (confirm() stays a real dialog,
+  // because those need an answer).
+  let lastSaveFail = 0;
+  window.alert = function (msg) {
+    if (Date.now() - lastSaveFail < 3000 && keyed.has("save")) keyed.get("save").dismiss(true);
+    toast(msg, { type: "warn" });
+  };
+
+  // "Saved ✓" / "couldn't save" feedback for every save.
+  let internal = 0;            // >0 while a save is part of delete/undo (no "Saved" toast, no undo dismissal)
+  let undoEl = null;
+
+  function dismissUndo() { if (undoEl) { undoEl.dismiss(); undoEl = null; } }
+
+  if (typeof window.saveCharacters === "function") {
+    const origSave = window.saveCharacters;
+    window.saveCharacters = async function () {
+      if (!internal) dismissUndo();            // any other edit makes the undo stale
+      const ok = await origSave.apply(this, arguments);
+      if (ok === false) {
+        lastSaveFail = Date.now();
+        toast("Couldn't save — check your connection and the sync dot.", { type: "error", key: "save", duration: 7000 });
+      } else if (!internal && Date.now() - bootTime > 1800) {
+        const synced = typeof isConnected === "function" && isConnected();
+        toast(synced ? "Saved & synced ✓" : "Saved on this device ✓", { type: "success", key: "save", duration: 1700 });
+      }
+      return ok;
+    };
+  }
+
+  // ── Undo for deletes ────────────────────────────────────────────────
+  const UNDO_KEY = "oc_undo_delete";
+  const clone = x => JSON.parse(JSON.stringify(x));
+
+  function showUndo(message, restore) {
+    dismissUndo();
+    undoEl = toast(message, {
+      type: "info",
+      duration: 9000,
+      action: {
+        label: "Undo",
+        onClick: async () => {
+          undoEl = null;
+          try { await restore(); } catch (e) { console.error(e); toast("Couldn't undo that.", { type: "error" }); }
+        },
+      },
+    });
+  }
+
+  async function restoreSnapshot(snapshot, label) {
+    internal++;
+    let ok;
+    try { ok = await window.saveCharacters(snapshot); } finally { internal--; }
+    const grid = document.getElementById("char-sections-container");
+    if (grid && typeof renderIndexSections === "function") renderIndexSections(grid);
+    toast(ok === false ? "Restored here, but syncing failed." : label + " restored ✓", { type: ok === false ? "warn" : "success" });
+  }
+
+  if (typeof window.deleteCharacter === "function") {
+    const origDelete = window.deleteCharacter;
+    window.deleteCharacter = async function (id) {
+      const before = getCharacters();
+      const gone = before.find(c => c.id === id);
+      const snapshot = clone(before);
+      // On the character page the site navigates to the index right after deleting,
+      // so the snapshot is parked in sessionStorage and the index offers the undo.
+      try { sessionStorage.setItem(UNDO_KEY, JSON.stringify({ t: Date.now(), name: gone ? gone.name || "Character" : "Character", snapshot })); } catch (_) {}
+      internal++;
+      try { await origDelete.apply(this, arguments); } finally { internal--; }
+      const deleted = getCharacters().length < before.length;
+      if (!deleted) { try { sessionStorage.removeItem(UNDO_KEY); } catch (_) {} return; }
+      if (!document.getElementById("char-name")) {            // still on the index
+        try { sessionStorage.removeItem(UNDO_KEY); } catch (_) {}
+        showUndo(`"${gone ? gone.name || "Character" : "Character"}" deleted`, () => restoreSnapshot(snapshot, "Character"));
+      }
+    };
+  }
+
+  if (typeof window.deleteStory === "function") {
+    const origDeleteStory = window.deleteStory;
+    window.deleteStory = async function (charId, storyId) {
+      const snapshot = clone(getCharacters());
+      const owner = snapshot.find(c => c.id === charId);
+      const story = owner && (owner.stories || []).find(s => s.id === storyId);
+      const had = owner ? (owner.stories || []).length : 0;
+      internal++;
+      try { await origDeleteStory.apply(this, arguments); } finally { internal--; }
+      const now = (getCharacters().find(c => c.id === charId) || {}).stories;
+      if (story && now && now.length < had) {
+        showUndo(`"${story.title || "Story"}" deleted`, async () => {
+          await restoreSnapshot(snapshot, "Story");
+          if (typeof renderStories === "function" && typeof pageCharId === "function" && pageCharId()) renderStories(pageCharId());
+        });
+      }
+    };
+  }
+
+  function offerPendingUndo() {
+    let p = null;
+    try { p = JSON.parse(sessionStorage.getItem(UNDO_KEY) || "null"); sessionStorage.removeItem(UNDO_KEY); } catch (_) {}
+    if (!p || !Array.isArray(p.snapshot) || Date.now() - p.t > 60000) return;
+    if (getCharacters().length >= p.snapshot.length) return;
+    showUndo(`"${p.name}" deleted`, () => restoreSnapshot(p.snapshot, "Character"));
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // IMAGE LOADING POLISH
+  // lazy loading + shimmer while loading + graceful fallback for broken URLs
+  // ════════════════════════════════════════════════════════════════════
+  const AVATAR_CLASSES = [
+    ["rel-avatar", "rel-avatar-placeholder"],
+    ["tree-sb-avatar", "tree-sb-avatar-placeholder"],
+    ["mini-avatar", "mini-avatar-placeholder"],
+  ];
+
+  function polishImg(img) {
+    if (img.dataset.polished) return;
+    if (img.closest("#print-sheet, .lightbox, svg")) return;
+    img.dataset.polished = "1";
+    if (!img.hasAttribute("loading")) img.loading = "lazy";
+    img.decoding = "async";
+
+    const holder = img.parentElement;
+    if (!holder) return;
+    const isLoaded = () => img.complete && img.naturalWidth > 0;
+    const isBroken = () => img.complete && img.naturalWidth === 0 && !!img.getAttribute("src");
+
+    const ok = () => {
+      holder.classList.remove("img-loading", "img-broken-holder");
+      img.classList.remove("img-broken");
+    };
+    const fail = () => {
+      holder.classList.remove("img-loading");
+      // small round avatars / index cards get a letter placeholder like the "no image" case
+      const avatar = AVATAR_CLASSES.find(([cls]) => img.classList.contains(cls));
+      const isCard = holder.classList.contains("char-card-img-wrap");
+      if (avatar || isCard) {
+        const ph = document.createElement("div");
+        const letter = ((img.alt || "?").trim()[0] || "?").toUpperCase();
+        if (avatar) { ph.className = img.className + " " + avatar[1]; ph.textContent = "?"; }
+        else { ph.className = "char-card-placeholder"; ph.textContent = letter; }
+        img.replaceWith(ph);
+        return;
+      }
+      img.classList.add("img-broken");
+      holder.classList.add("img-broken-holder");
+    };
+
+    img.addEventListener("load", ok);
+    img.addEventListener("error", fail);
+
+    if (isLoaded()) ok();
+    else if (isBroken()) fail();
+    else if (img.getAttribute("src")) holder.classList.add("img-loading");
+  }
+
+  function polishAll(root) {
+    if (root.nodeType !== 1) return;
+    if (root.tagName === "IMG") polishImg(root);
+    root.querySelectorAll && root.querySelectorAll("img").forEach(polishImg);
+  }
+
+  function startImagePolish() {
+    polishAll(document.body);
+    new MutationObserver(muts => {
+      muts.forEach(m => m.addedNodes.forEach(polishAll));
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // BIRTHDAYS
+  // ════════════════════════════════════════════════════════════════════
+  const MONTH_KEYS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+  // "March 14", "14 Mar", "14th of March 1998", "14.03.1998", "14/03", "1998-03-14"  ->  { month: 0-11, day: 1-31 | null }
+  // Numeric dates are read as DD/MM (like the stats page); MM/DD is used when the second number can't be a month.
+  function parseBirthday(raw) {
+    const b = String(raw || "").trim().toLowerCase();
+    if (!b) return null;
+
+    const mi = MONTH_KEYS.findIndex(m => new RegExp("\\b" + m).test(b));
+    if (mi >= 0) {
+      const nums = [...b.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\b/g)].map(m => +m[1]).filter(n => n >= 1 && n <= 31);
+      return { month: mi, day: nums.length ? nums[0] : null };
+    }
+
+    let m = b.match(/^(\d{4})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{1,2})/);
+    if (m) {
+      const mo = +m[2], d = +m[3];
+      return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? { month: mo - 1, day: d } : null;
+    }
+    m = b.match(/^(\d{1,2})\s*[\/.\-]\s*(\d{1,2})/);
+    if (m) {
+      let d = +m[1], mo = +m[2];
+      if (mo > 12 && d <= 12) { const t = d; d = mo; mo = t; }
+      return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? { month: mo - 1, day: d } : null;
+    }
+    return null;
+  }
+  window.parseBirthday = parseBirthday;
+
+  const isLeap = y => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  function occurrence(year, month, day) {
+    if (month === 1 && day === 29 && !isLeap(year)) day = 28;
+    return new Date(year, month, day);
+  }
+  const dayKey = d => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  const BDAY_DISMISS_KEY = "oc_bday_dismissed";
+  const BDAY_WINDOW = 14;            // days ahead shown as "coming up"
+
+  function renderBirthdayBanner(filter) {
+    const grid = document.getElementById("char-sections-container");
+    if (!grid || !grid.parentElement) return;
+    let el = document.getElementById("birthday-banner");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "birthday-banner";
+      grid.parentElement.insertBefore(el, grid.parentElement.firstChild);
+    }
+    el.innerHTML = "";
+    if (filter) return;                                    // hide while searching
+
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    let dismissed = null;
+    try { dismissed = localStorage.getItem(BDAY_DISMISS_KEY); } catch (_) {}
+    if (dismissed === dayKey(today)) return;
+
+    const todayList = [], soonList = [];
+    getCharacters().filter(c => !c.mini && !c.deceased).forEach(c => {
+      const b = parseBirthday(c.birthday);
+      if (!b || b.day == null) return;
+      let occ = occurrence(today.getFullYear(), b.month, b.day);
+      if (occ < today) occ = occurrence(today.getFullYear() + 1, b.month, b.day);
+      const diff = Math.round((occ - today) / 86400000);
+      if (diff === 0) todayList.push({ c, occ, diff });
+      else if (diff <= BDAY_WINDOW) soonList.push({ c, occ, diff });
+    });
+    if (!todayList.length && !soonList.length) return;
+    soonList.sort((a, b) => a.diff - b.diff || (a.c.name || "").localeCompare(b.c.name || ""));
+    todayList.sort((a, b) => (a.c.name || "").localeCompare(b.c.name || ""));
+
+    const link = c => `<a href="character.html?id=${encodeURIComponent(c.id)}">${escHtml(c.name || "Unnamed")}</a>`;
+    const joinNames = arr => arr.length < 2 ? arr.join("") : arr.slice(0, -1).join(", ") + " and " + arr[arr.length - 1];
+    const when = d => d === 1 ? "tomorrow" : `in ${d} days`;
+
+    const lines = [];
+    if (todayList.length) {
+      lines.push(`<div class="bday-line">Happy birthday, ${joinNames(todayList.map(x => link(x.c)))}! 🎉</div>`);
+    }
+    if (soonList.length) {
+      const shown = soonList.slice(0, 4).map(x =>
+        `${link(x.c)} <span class="bday-when">(${escHtml(x.occ.toLocaleDateString(undefined, { month: "short", day: "numeric" }))}, ${when(x.diff)})</span>`);
+      const more = soonList.length > 4 ? ` <span class="bday-when">+ ${soonList.length - 4} more</span>` : "";
+      lines.push(`<div class="bday-line">${todayList.length ? "Also coming up" : "Coming up"}: ${shown.join(" · ")}${more}</div>`);
+    }
+
+    el.innerHTML = `
+      <div class="bday-banner${todayList.length ? " bday-banner--today" : ""}" role="status">
+        <span class="bday-emoji">${todayList.length ? "🎂" : "🎈"}</span>
+        <div class="bday-text">${lines.join("")}</div>
+        <button type="button" class="bday-close" aria-label="Hide until tomorrow" title="Hide until tomorrow">✕</button>
+      </div>`;
+    el.querySelector(".bday-close").addEventListener("click", () => {
+      try { localStorage.setItem(BDAY_DISMISS_KEY, dayKey(today)); } catch (_) {}
+      el.innerHTML = "";
+    });
+  }
+
+  // keep the banner in sync every time the index re-renders (initial load, GitHub sync, search…)
+  if (typeof window.renderIndexSections === "function") {
+    const origRender = window.renderIndexSections;
+    window.renderIndexSections = function (container, filter) {
+      const out = origRender.apply(this, arguments);
+      try { renderBirthdayBanner(filter); } catch (e) { console.error(e); }
+      return out;
+    };
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // SEARCH SHORTCUT  ( "/" focuses the search box, Esc clears it )
+  // ════════════════════════════════════════════════════════════════════
+  function initSearchShortcut() {
+    const input = document.getElementById("search-input");
+    if (!input) return;
+    input.title = "Search names, nicknames, fandoms, occupations…  (press / to focus)";
+    document.addEventListener("keydown", e => {
+      const t = e.target;
+      const typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
+      if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (document.querySelector(".editor-overlay.open")) return;
+        e.preventDefault();
+        input.focus();
+        input.select();
+      } else if (e.key === "Escape" && t === input) {
+        if (input.value) { input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); }
+        else input.blur();
+      }
+    });
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // CHARACTER PAGE: remember the Overview tab in the URL, back-to-top
+  // ════════════════════════════════════════════════════════════════════
+  const OV_TABS = ["overview", "details", "relationships", "tree", "timeline", "stories"];
+
+  function initTabHash() {
+    if (!document.getElementById("tab-overview")) return;
+    const clickTab = name => { const b = document.getElementById("tab-" + name); if (b) b.click(); };
+    OV_TABS.forEach(name => {
+      document.getElementById("tab-" + name)?.addEventListener("click", () => {
+        try { history.replaceState(null, "", name === "overview" ? location.pathname + location.search : "#" + name); } catch (_) {}
+      });
+    });
+    const fromHash = () => { const h = location.hash.slice(1); if (OV_TABS.includes(h)) clickTab(h); };
+    fromHash();
+    window.addEventListener("hashchange", fromHash);
+  }
+
+  function initBackToTop() {
+    if (document.querySelector(".web-wrap")) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "to-top";
+    b.textContent = "↑";
+    b.title = "Back to top";
+    b.setAttribute("aria-label", "Back to top");
+    b.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+    document.body.appendChild(b);
+    let ticking = false;
+    window.addEventListener("scroll", () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => { b.classList.toggle("show", window.scrollY > 600); ticking = false; });
+    }, { passive: true });
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // PRINT / SAVE AS PDF
+  // Builds a clean, light-themed sheet (always light, even in dark mode) that is the
+  // only thing the print stylesheet shows.
+  // ════════════════════════════════════════════════════════════════════
+  const PRINT_KEY = "oc_print_opts";
+  const PRINT_DEFAULTS = { refs: true, basics: true, appearance: true, details: true, story: true, relationships: true, links: true };
+  const PRINT_LABELS = [
+    ["refs", "Reference sheets"],
+    ["basics", "Basic info (age, pronouns, …)"],
+    ["appearance", "Appearance"],
+    ["details", "Details"],
+    ["story", "Overview & background"],
+    ["relationships", "Relationships"],
+    ["links", "Links"],
+  ];
+
+  function loadPrintOpts() {
+    try { return { ...PRINT_DEFAULTS, ...JSON.parse(localStorage.getItem(PRINT_KEY) || "{}") }; }
+    catch (_) { return { ...PRINT_DEFAULTS }; }
+  }
+
+  function buildPrintSheet(c, o) {
+    const e = escHtml;
+    const all = getCharacters();
+    const parts = [];
+
+    const basics = [["Pronouns", c.pronouns], ["Age", c.age], ["Birthday", c.birthday], ["Heritage", c.heritage], ["Occupation", c.occupation],
+                    ["Status", c.deceased ? "Deceased" : ""]].filter(r => r[1]);
+    parts.push(`<h1>${e(c.name || "Unnamed")}</h1>${c.fandom ? `<div class="ps-fandom">${e(c.fandom)}</div>` : ""}`);
+    if (o.basics && basics.length) {
+      parts.push(`<table>${basics.map(r => `<tr><td>${r[0]}</td><td>${e(r[1])}</td></tr>`).join("")}</table>`);
+    }
+
+    if (o.refs) {
+      const sheets = typeof getRefSheets === "function" ? getRefSheets(c) : (c.refImage ? [{ src: c.refImage, label: "" }] : []);
+      if (sheets.length) {
+        parts.push(`<div class="ps-refs">${sheets.map(s =>
+          `<figure><img src="${e(s.src)}" alt="" loading="eager" />${s.label ? `<figcaption>${e(s.label)}</figcaption>` : ""}</figure>`).join("")}</div>`);
+      }
+    }
+
+    if (o.appearance && (c.appearance || "").trim()) {
+      parts.push(`<h2>Appearance</h2><div class="ps-text">${e(c.appearance.trim())}</div>`);
+    }
+
+    if (o.details) {
+      let details = (c.details || []).filter(d => (d.value || "").trim());
+      const hasNick = (c.details || []).some(d => d.key === "nickname" || (d.label || "").toLowerCase() === "nickname");
+      if ((c.nicknames || "").trim() && !hasNick) details = [{ label: "Nickname", value: c.nicknames }, ...details];
+      if (details.length) {
+        parts.push(`<h2>Details</h2><dl>${details.map(d =>
+          `<div class="${(d.value || "").length > 70 || /\n/.test(d.value) ? "wide" : ""}"><dt>${e(d.label || d.key || "")}</dt><dd>${e(d.value)}</dd></div>`).join("")}</dl>`);
+      }
+    }
+
+    if (o.story) {
+      const overview = (c.overview || "").trim();
+      let bg = c.background || "";
+      if (c.history && !bg.includes(c.history)) bg = [bg, c.history].filter(Boolean).join("\n\n");
+      bg = bg.trim();
+      if (overview) parts.push(`<h2>Overview</h2><div class="ps-text">${e(overview)}</div>`);
+      if (bg) parts.push(`<h2>Background &amp; History</h2><div class="ps-text">${e(bg)}</div>`);
+    }
+
+    if (o.relationships && (c.relationships || []).length) {
+      const items = c.relationships.map(r => {
+        const m = r.charId ? all.find(x => x.id === r.charId) : null;
+        const name = m ? m.name || "Unnamed" : r.name || "Unknown";
+        const tag = r.canon === "canon" ? "canon" : r.canon === "noncanon" ? "OC" : "";
+        const sub = [r.type, tag].filter(Boolean).join(" · ");
+        return `<li><b>${e(name)}</b>${sub ? ` <span class="ps-sub">— ${e(sub)}</span>` : ""}${r.description ? `<div class="ps-desc">${e(r.description)}</div>` : ""}</li>`;
+      });
+      parts.push(`<h2>Relationships</h2><ul>${items.join("")}</ul>`);
+    }
+
+    if (o.links) {
+      const l = c.links || {};
+      const rows = [["Unvale", l.unvale], ["CharacterHub", l.characterhub], ["Artfight", l.artfight], ["Art Attack", l.artattack], ["Toyhou.se", l.toyhouse], ["Playlist", l.spotify]]
+        .concat((c.customLinks || []).map(x => [x.title || "Link", x.url])).filter(r => r[1]);
+      if (rows.length) parts.push(`<h2>Links</h2><ul>${rows.map(r => `<li><b>${e(r[0])}</b> — ${e(r[1])}</li>`).join("")}</ul>`);
+    }
+
+    parts.push(`<div class="ps-foot">Printed ${e(new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }))}</div>`);
+    return parts.join("");
+  }
+
+  function waitForImages(root, maxMs) {
+    const imgs = [...root.querySelectorAll("img")];
+    return Promise.race([
+      Promise.all(imgs.map(img => img.complete ? null : new Promise(res => { img.onload = img.onerror = res; }))),
+      new Promise(res => setTimeout(res, maxMs)),
+    ]);
+  }
+
+  async function printCharacter(c, opts) {
+    document.getElementById("print-sheet")?.remove();
+    const sheet = document.createElement("div");
+    sheet.id = "print-sheet";
+    sheet.innerHTML = buildPrintSheet(c, opts);
+    document.body.appendChild(sheet);
+    await waitForImages(sheet, 6000);
+    window.addEventListener("afterprint", () => sheet.remove(), { once: true });
+    window.print();
+  }
+
+  function openPrintDialog() {
+    const id = typeof pageCharId === "function" ? pageCharId() : null;
+    const c = id ? getCharacters().find(x => x.id === id) : null;
+    if (!c) { toast("Couldn't find this character.", { type: "error" }); return; }
+
+    let ov = document.getElementById("print-overlay");
+    if (!ov) {
+      ov = document.createElement("div");
+      ov.id = "print-overlay";
+      ov.className = "editor-overlay";
+      ov.innerHTML = `
+        <div class="editor-modal print-modal">
+          <div class="editor-modal-header">
+            <h2 class="editor-modal-title">Print / save as PDF</h2>
+            <button type="button" class="editor-close" id="print-close" aria-label="Close">✕</button>
+          </div>
+          <div class="print-body">
+            <p class="print-hint">Choose what goes on the sheet. In the print window, pick <strong>Save as PDF</strong> as the destination to get a file you can send to an artist.</p>
+            <div class="print-opts" id="print-opts"></div>
+            <div class="print-actions">
+              <button type="button" class="editor-btn-cancel" id="print-cancel">Cancel</button>
+              <button type="button" class="editor-btn-save" id="print-go">Print / Save PDF</button>
+            </div>
+          </div>
+        </div>`;
+      document.body.appendChild(ov);
+      const close = () => { ov.classList.remove("open"); document.body.style.overflow = ""; };
+      ov.addEventListener("click", e => { if (e.target === ov) close(); });
+      ov.querySelector("#print-close").addEventListener("click", close);
+      ov.querySelector("#print-cancel").addEventListener("click", close);
+      document.addEventListener("keydown", e => { if (e.key === "Escape" && ov.classList.contains("open")) close(); });
+      ov.querySelector("#print-go").addEventListener("click", () => {
+        const opts = {};
+        ov.querySelectorAll("#print-opts input").forEach(i => { opts[i.dataset.k] = i.checked; });
+        try { localStorage.setItem(PRINT_KEY, JSON.stringify(opts)); } catch (_) {}
+        close();
+        const id2 = pageCharId();
+        const ch = getCharacters().find(x => x.id === id2);
+        if (ch) printCharacter(ch, opts);
+      });
+    }
+    const saved = loadPrintOpts();
+    ov.querySelector("#print-opts").innerHTML = PRINT_LABELS.map(([k, label]) =>
+      `<label><input type="checkbox" data-k="${k}" ${saved[k] ? "checked" : ""} /> ${label}</label>`).join("");
+    ov.classList.add("open");
+    document.body.style.overflow = "hidden";
+  }
+
+  function initPrintButton() {
+    document.getElementById("char-print-btn")?.addEventListener("click", openPrintDialog);
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // WORD COUNTERS
+  // Live count under the overview / background / story text boxes, and a permanent
+  // count at the bottom of the story reader. Refreshed whenever an editor or the
+  // reader is opened (their text is filled in by script.js just before that).
+  // ════════════════════════════════════════════════════════════════════
+  const countWords = t => { const m = String(t || "").trim().match(/\S+/g); return m ? m.length : 0; };
+  const wordLabel = n => `${n.toLocaleString()} ${n === 1 ? "word" : "words"}`;
+  const counterUpdaters = [];
+
+  function attachCounter(source, readValue, placeAfter, cls) {
+    if (!source || !placeAfter || source.dataset.wcAttached) return;
+    source.dataset.wcAttached = "1";
+    const el = document.createElement("div");
+    el.className = cls;
+    placeAfter.insertAdjacentElement("afterend", el);
+    const update = () => { el.textContent = wordLabel(countWords(readValue())); };
+    update();
+    counterUpdaters.push(update);
+    return update;
+  }
+
+  function initWordCounters() {
+    ["oef-overview", "oef-background", "ef-overview", "ef-background", "sef-body"].forEach(id => {
+      const ta = document.getElementById(id);
+      if (!ta) return;
+      const update = attachCounter(ta, () => ta.value, ta, "word-count");
+      if (update) ta.addEventListener("input", update);
+    });
+    const body = document.getElementById("story-reader-body");
+    attachCounter(body, () => body.textContent, body, "word-count word-count--reader");
+
+    const refresh = () => { counterUpdaters.forEach(fn => fn()); setTimeout(() => counterUpdaters.forEach(fn => fn()), 0); };
+    const watch = new MutationObserver(refresh);
+    ["overview-editor-overlay", "editor-overlay", "story-editor-overlay", "story-reader-overlay"].forEach(id => {
+      const ov = document.getElementById(id);
+      if (ov) watch.observe(ov, { attributes: true, attributeFilter: ["class"] });
+    });
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // INIT
+  // ════════════════════════════════════════════════════════════════════
+  document.addEventListener("DOMContentLoaded", () => {
+    const steps = [injectThemeToggle, startImagePolish, initSearchShortcut, initTabHash, initBackToTop, initPrintButton, initWordCounters, offerPendingUndo];
+    steps.forEach(fn => { try { fn(); } catch (e) { console.error("features.js:", fn.name, e); } });
+    try { renderBirthdayBanner(""); } catch (e) { console.error(e); }
+  });
+})();
+
+// ══════════════════════════════════════════════════════════════════════
+// STATS PAGE
+// Relies on script.js (getCharacters, loadFromGist, isConnected, setStatus, escHtml).
+// ══════════════════════════════════════════════════════════════════════
+
+(function () {
+  const root = document.getElementById("stats-root");
+  if (!root) return;
+
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const MONTHS_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+  // ── helpers ──────────────────────────────────────────────────────────
+  const clean = s => String(s || "").trim();
+  const words = s => (clean(s).match(/\S+/g) || []).length;
+  const fmt = n => n.toLocaleString();
+  const titleCase = s => s.charAt(0).toUpperCase() + s.slice(1);
+
+  // Group characters by one or more keys (case-insensitive). Each group keeps the
+  // characters in it, so the hover list can show who is in each bar.
+  function groupBy(chars, keysFn) {
+    const map = new Map();
+    chars.forEach(c => {
+      const seen = new Set();
+      [].concat(keysFn(c)).forEach(v => {
+        const label = clean(v);
+        if (!label) return;
+        const key = label.toLowerCase();
+        if (seen.has(key)) return;           // a character counts once per category
+        seen.add(key);
+        if (!map.has(key)) map.set(key, { label, count: 0, chars: [] });
+        const e = map.get(key);
+        e.count++;
+        e.chars.push(c);
+      });
+    });
+    return [...map.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }
+
+  // Same as groupBy, but adds a "None" row (always first, so it never hides behind
+  // "+ more") listing characters that have nothing filled in for this field.
+  function groupWithNone(chars, keysFn) {
+    const rows = groupBy(chars, keysFn);
+    const none = chars.filter(c => ![].concat(keysFn(c)).some(v => clean(v)));
+    if (none.length) rows.unshift({ label: "None", count: none.length, chars: none, soft: true });
+    return rows;
+  }
+
+  function ageOf(c) {
+    const m = clean(c.age).match(/\d+/);
+    return m ? parseInt(m[0], 10) : null;
+  }
+
+  const AGE_BUCKETS = [
+    { label: "Under 10", test: a => a <= 10 },          // 10 is included here so nobody falls in a gap
+    { label: "11–13",    test: a => a >= 11 && a <= 13 },
+    { label: "14–18",    test: a => a >= 14 && a <= 18 },
+    { label: "19–24",    test: a => a >= 19 && a <= 24 },
+    { label: "25–30",    test: a => a >= 25 && a <= 30 },
+    { label: "31–39",    test: a => a >= 31 && a <= 39 },
+    { label: "40–49",    test: a => a >= 40 && a <= 49 },
+    { label: "50+",      test: a => a >= 50 },
+  ];
+
+  // Birth month from: a month name ("March 14", "14 Mar"), DD/MM/YYYY (also . or -),
+  // or YYYY-MM-DD. Returns 0–11, or -1 if it can't tell.
+  function monthOf(c) {
+    const b = clean(c.birthday).toLowerCase();
+    if (!b) return -1;
+    const named = MONTHS.findIndex(m => new RegExp("\\b" + m.toLowerCase()).test(b));
+    if (named >= 0) return named;
+
+    let m = b.match(/^(\d{4})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{1,2})/);       // YYYY-MM-DD
+    if (m) { const mo = +m[2]; return mo >= 1 && mo <= 12 ? mo - 1 : -1; }
+
+    m = b.match(/^(\d{1,2})\s*[\/.\-]\s*(\d{1,2})(?:\s*[\/.\-]\s*\d{2,4})?/);      // DD/MM[/YYYY]
+    if (m) {
+      const day = +m[1], mo = +m[2];
+      if (mo >= 1 && mo <= 12) return mo - 1;
+      if (day >= 1 && day <= 12) return day - 1;   // looks like MM/DD instead
+    }
+    return -1;
+  }
+
+  const normPronouns = p => clean(p).toLowerCase().replace(/\s*[\/,]\s*/g, "/").replace(/\s+/g, " ");
+
+  // "Italian-Irish", "Italian & Irish", "Italian/Irish", "Italian, Irish" → separate heritages
+  const splitHeritage = h => clean(h).split(/[,\/&;\-–—]| and /i).map(clean).filter(Boolean).map(titleCase);
+
+   // "F1 Driver (Ferrari)" → F1 Driver
+// "Journalist, working at the New York Post" → Journalist
+// "Writer / Illustrator" or "Chef & Baker" → two separate jobs
+function splitOccupation(o) {
+  let s = clean(o), prev;
+  do {                                                   // strip (…), […], {…}, nested too
+    prev = s;
+    s = s.replace(/[\(\[\{][^\(\)\[\]\{\}]*[\)\]\}]/g, " ");
+  } while (s !== prev);
+  s = s.replace(/[\(\[\{].*$/, " ");                     // unclosed bracket: drop the rest
+  s = s.split(",")[0];                                   // keep only what's before the first comma
+  return s.split(/[\/&]/).map(clean).filter(Boolean).map(titleCase);
+}
+
+  // ── colour by share of the whole ─────────────────────────────────────
+  // 0% = pale dusty blue, 50%+ = deep plum. Everything in between is a smooth blend.
+  function shareColor(share) {
+    const t = Math.min(1, Math.max(0, share) / 0.5);
+    return `hsl(${205 + 130 * t}, ${30 + 15 * t}%, ${76 - 40 * t}%)`;
+  }
+
+  // ── hover tooltips ───────────────────────────────────────────────────
+  let tips = [];
+  const addTip = (title, chars) => { tips.push({ title, chars }); return tips.length - 1; };
+
+  const tipEl = document.createElement("div");
+  tipEl.id = "stat-tip";
+  document.body.appendChild(tipEl);
+  let tipCur = null;
+
+  function hideTip() { tipEl.style.display = "none"; tipCur = null; }
+
+  function placeTip(x, y) {
+    const pad = 14, r = tipEl.getBoundingClientRect();
+    let left = x + pad, top = y + pad;
+    if (left + r.width > window.innerWidth - 8) left = x - r.width - pad;
+    if (top + r.height > window.innerHeight - 8) top = window.innerHeight - r.height - 8;
+    tipEl.style.left = Math.max(8, left) + "px";
+    tipEl.style.top = Math.max(8, top) + "px";
+  }
+
+  function showTip(el, x, y) {
+    if (el !== tipCur) {
+      const t = tips[+el.dataset.tip];
+      if (!t) { hideTip(); return; }
+      const names = t.chars.map(c => c.name || "Unnamed").sort((a, b) => a.localeCompare(b));
+      const MAX = 40;
+      tipEl.innerHTML =
+        `<div class="tip-title">${escHtml(t.title)} <span>${names.length}</span></div>` +
+        `<div class="tip-list ${names.length > 12 ? "cols" : ""}">` +
+        names.slice(0, MAX).map(n => `<div>${escHtml(n)}</div>`).join("") +
+        (names.length > MAX ? `<div class="tip-more">+ ${names.length - MAX} more</div>` : "") +
+        `</div>`;
+      tipEl.style.display = "block";
+      tipCur = el;
+    }
+    placeTip(x, y);
+  }
+
+  root.addEventListener("mousemove", e => {
+    const el = e.target.closest("[data-tip]");
+    el ? showTip(el, e.clientX, e.clientY) : hideTip();
+  });
+  root.addEventListener("mouseleave", hideTip);
+
+  // Touch screens have no hover: tap a bar to show the list, tap elsewhere to close it.
+  root.addEventListener("click", e => {
+    const more = e.target.closest(".more-btn");
+    if (more) {
+      const chart = more.previousElementSibling;
+      const open = chart.classList.toggle("expanded");
+      more.textContent = open ? "Show less" : `+ ${more.dataset.more} more`;
+      return;
+    }
+    if (window.matchMedia("(hover: none)").matches) {
+      const el = e.target.closest("[data-tip]");
+      el ? showTip(el, e.clientX, e.clientY) : hideTip();
+    }
+  });
+  window.addEventListener("scroll", hideTip, { passive: true });
+
+  // ── building blocks ──────────────────────────────────────────────────
+  function barChart(rows, limit) {
+    if (!rows.length) return `<p class="stat-empty">Nothing filled in yet.</p>`;
+    limit = limit || 10;
+    const total = rows.reduce((s, r) => s + r.count, 0) || 1;
+    const max = Math.max(...rows.map(r => r.count), 1);
+
+    const html = rows.map((r, i) => {
+  const share = r.count / total;
+  const pct = r.count === 0 ? "0%" : share * 100 < 1 ? "<1%" : Math.round(share * 100) + "%";
+  const color = r.soft ? "#b9b3aa" : shareColor(share);
+  return `
+      <div class="bar-row${i >= limit ? " bar-extra" : ""}" data-tip="${addTip(r.label, r.chars)}">
+        <span class="bar-label">${escHtml(r.label)}</span>
+        <span class="bar-track"><span class="bar-fill" style="width:${(r.count / max) * 100}%;background:${color} !important"></span></span>
+        <span class="bar-val">${r.count}<span class="bar-pct">${pct}</span></span>
+      </div>`;
+    }).join("");
+
+    const hidden = rows.length - limit;
+    const more = hidden > 0 ? `<button type="button" class="more-btn" data-more="${hidden}">+ ${hidden} more</button>` : "";
+    return `<div class="bar-chart">${html}</div>${more}`;
+  }
+
+  const card = (title, note, body) =>
+    `<section class="stat-card"><h2>${escHtml(title)}</h2>${note ? `<p class="stat-card-note">${escHtml(note)}</p>` : ""}${body}</section>`;
+
+  function leaderboard(chars, valueFn, unit, n) {
+    const rows = chars
+      .map(c => ({ c, v: valueFn(c) }))
+      .filter(r => r.v > 0)
+      .sort((a, b) => b.v - a.v)
+      .slice(0, n || 5);
+    if (!rows.length) return `<p class="stat-empty">Nothing here yet.</p>`;
+    return rows.map((r, i) => `
+      <div class="lb-row">
+        <span class="lb-rank">${i + 1}</span>
+        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          <a class="lb-name" href="character.html?id=${encodeURIComponent(r.c.id)}">${escHtml(r.c.name || "Unnamed")}</a>
+          ${r.c.fandom ? `<span class="lb-fandom">${escHtml(r.c.fandom)}</span>` : ""}
+        </span>
+        <span class="lb-val">${fmt(r.v)} ${unit}</span>
+      </div>`).join("");
+  }
+
+  // ── main render ──────────────────────────────────────────────────────
+  function render() {
+    tips = [];
+    hideTip();
+    const chars = getCharacters().filter(c => !c.mini);
+
+    if (!chars.length) {
+      root.innerHTML = `<p class="empty-state">No characters yet — add some on the <a href="index.html">homepage</a> and the stats will appear here.</p>`;
+      return;
+    }
+
+    // Totals
+    const fandoms        = groupBy(chars, c => c.fandom || "Uncategorized");
+    const galleryTotal   = chars.reduce((s, c) => s + (c.gallery || []).length, 0);
+    const otherTotal     = chars.reduce((s, c) => s + (c.otherArt || []).length, 0);
+    const storyTotal     = chars.reduce((s, c) => s + (c.stories || []).length, 0);
+    const backstoryWords = c => words(c.background) + words(c.history);
+    const wordTotal      = chars.reduce((s, c) => s + backstoryWords(c), 0);
+    const ages           = chars.map(ageOf).filter(a => a !== null);
+    const avgAge         = ages.length ? Math.round(ages.reduce((s, a) => s + a, 0) / ages.length) : null;
+
+    const tiles = [
+      [chars.length, "Characters"],
+      [fandoms.length, "Fandoms / settings"],
+      [galleryTotal, "Gallery images"],
+      [otherTotal, "Art by others"],
+      [storyTotal, "Stories"],
+      [wordTotal, "Backstory words"],
+      [avgAge ?? "—", "Average age"],
+    ].map(([n, l]) => `<div class="stat-tile"><div class="stat-tile-num">${typeof n === "number" ? fmt(n) : n}</div><div class="stat-tile-label">${l}</div></div>`).join("");
+
+    const legend = `
+      <div class="share-legend">
+        <span>Bar colour = share of the chart</span>
+        <span class="share-legend-bar" style="background:linear-gradient(to right,${shareColor(0)},${shareColor(0.25)},${shareColor(0.5)})"></span>
+        <span>0% → 50%+</span>
+        <span class="share-legend-hint">Hover (or tap) a bar to see who is in it</span>
+      </div>`;
+
+    // Fandoms
+    const fandomCard = card("Characters per fandom", "", barChart(fandoms, 12));
+
+    // Age ranges
+    const ageRows = AGE_BUCKETS.map(b => ({ label: b.label, chars: chars.filter(c => { const a = ageOf(c); return a !== null && b.test(a); }) }))
+      .map(r => ({ ...r, count: r.chars.length }));
+    const unknownAge = chars.filter(c => ageOf(c) === null);
+    if (unknownAge.length) ageRows.push({ label: "Unknown / ageless", count: unknownAge.length, chars: unknownAge, soft: true });
+    const ageCard = card("Age ranges", "The first number in the Age field is used, so text like \"20s\" or \"~300 (looks 25)\" still counts.", barChart(ageRows, 10));
+
+    // Pronouns / heritage / occupation
+    const pronounCard  = card("Pronouns", "", barChart(groupWithNone(chars, c => normPronouns(c.pronouns)), 10));
+    const heritageCard = card("Heritage", "Split on commas, slashes, hyphens, “&” and “and”, so mixed heritage counts for each part.", barChart(groupWithNone(chars, c => splitHeritage(c.heritage)), 10));
+    const occCard = card("Occupations",
+  "Brackets and anything after a comma are ignored; “/” and “&” count as separate jobs.",
+  barChart(groupWithNone(chars, c => splitOccupation(c.occupation)), 10));
+
+    // Birthday months
+    const monthChars = Array.from({ length: 12 }, () => []);
+    chars.forEach(c => { const m = monthOf(c); if (m >= 0) monthChars[m].push(c); });
+    const mMax = Math.max(...monthChars.map(a => a.length), 1);
+    const monthTotal = monthChars.reduce((s, a) => s + a.length, 0) || 1;
+    const monthCard = card("Birthdays by month", "Month names or DD/MM/YYYY both work.",
+      monthChars.some(a => a.length) ? `<div class="col-chart">${monthChars.map((list, i) => {
+        const n = list.length;
+        return `
+        <div class="col-item" ${n ? `data-tip="${addTip(MONTHS_FULL[i], list)}"` : ""}>
+          <span class="col-val">${n || ""}</span>
+          <div class="col-bar ${n ? "" : "empty"}" style="height:${n ? (n / mMax) * 100 : 3}%;${n ? `background:${shareColor(n / monthTotal)}` : ""}"></div>
+          <span class="col-label">${MONTHS[i]}</span>
+        </div>`;
+      }).join("")}</div>` : `<p class="stat-empty">Nothing filled in yet.</p>`);
+
+    // Tagged-in-galleries count
+    const tagCounts = new Map();
+    chars.forEach(c => (c.gallery || []).forEach(g => (g.characterIds || []).forEach(id => tagCounts.set(id, (tagCounts.get(id) || 0) + 1))));
+
+    const boards = [
+      card("Biggest galleries", "Most images in own gallery", leaderboard(chars, c => (c.gallery || []).length, "images")),
+      card("Most art by others", "Most fanart / gifts / commissions", leaderboard(chars, c => (c.otherArt || []).length, "pieces")),
+      card("Longest backstories", "Background + history, by word count", leaderboard(chars, backstoryWords, "words")),
+      card("Most written about", "Total words across all stories", leaderboard(chars, c => (c.stories || []).reduce((s, st) => s + words(st.body), 0), "words")),
+      card("Most social", "Most relationships listed", leaderboard(chars, c => (c.relationships || []).length, "relationships")),
+      card("Most tagged", "Appears most in other characters' galleries", leaderboard(chars, c => tagCounts.get(c.id) || 0, "tags")),
+    ];
+
+    root.innerHTML = `
+      ${legend}
+      <div class="stat-tiles">${tiles}</div>
+      <div class="stat-grid">
+        ${fandomCard}${ageCard}${pronounCard}${heritageCard}${occCard}${monthCard}
+        ${boards.join("")}
+      </div>`;
+  }
+
+  // ── init ─────────────────────────────────────────────────────────────
+  document.addEventListener("DOMContentLoaded", async () => {
+    render();
+    if (typeof isConnected === "function" && isConnected()) {
+      await loadFromGist();
+      render();
+    } else if (typeof setStatus === "function") {
+      setStatus("off");
+    }
+  });
+})();
+
+// ══════════════════════════════════════════════════════════════════════
+// TIMELINE.JS — everything about the Timeline tab lives here.
+//
+// The timeline is SELF-CONTAINED. It never changes what the rest of the page shows
+// (name, age, ref sheet, relationships, family tree) and nothing in it writes to the
+// main profile or to other characters. Every point (and "Now") holds its own copy of:
+//   name, pronouns, age, image, note, relationships, family tree, deceased flags.
+//
+// "Now" carries the current profile over (Overview text as the note, the current
+// relationships and family tree). Until it is edited it simply mirrors the profile;
+// the first time it is edited it is copied into `timelineNow.data` and from then on
+// it is independent.
+//
+// Data on the character:
+//   timelineNow: { year: "", data?: PointData }
+//   timeline: [ { id, dir: "past"|"future", n, unit: "days"|"months"|"years", label, ...PointData } ]
+//   PointData = {
+//     name, pronouns, age, image, note,
+//     relationships: [ {charId|null, name, type, canon, link, description} ],
+//     treeMap: { [personId]: { parents[], partners[], children[] } } | null,
+//     dead:   { [personId]: true }        // deceased ONLY at this point in time
+//     people: { [localId]: "Name" }       // people typed into the tree that aren't characters on the site
+//   }
+//
+// script.js only calls window.TL.render(character) and window.TL.openEditor(id).
+// ══════════════════════════════════════════════════════════════════════
+
+(function () {
+  "use strict";
+
+  const ROLES = ["parents", "partners", "children"];
+  const BACK = { parents: "children", children: "parents", partners: "partners" };
+  const UNIT_DAYS = { days: 1, months: 30.4375, years: 365.25 };
+  const UNIT_NAME = { days: ["day", "days"], months: ["month", "months"], years: ["year", "years"] };
+  const NOTE_CHARS = 260;      // longer notes start collapsed
+  const NOTE_LINES = 4;
+  const NOW = "now";
+
+  let openId = null;                   // which card is unfolded ("now" or a point id)
+  const openNotes = new Set();         // cards whose note is expanded
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const charId = () => pageCharId();
+  const loadChars = () => getCharacters();
+  const loadChar = () => loadChars().find(c => c.id === charId()) || null;
+  const blankNode = () => ({ parents: [], partners: [], children: [] });
+
+  // ── points: order, labels ─────────────────────────────────────────────
+  const keyOf = p => (p.dir === "future" ? 1 : -1) * (Number(p.n) || 0) * (UNIT_DAYS[p.unit] || 365.25);
+  const fmtN = n => { const x = Number(n); return Number.isInteger(x) ? String(x) : String(Math.round(x * 100) / 100); };
+
+  function autoLabel(p) {
+    const x = Number(p.n) || 0;
+    const [one, many] = UNIT_NAME[p.unit] || UNIT_NAME.years;
+    return `${fmtN(x)} ${x === 1 ? one : many} ${p.dir === "future" ? "later" : "earlier"}`;
+  }
+  const titleOf = p => p.label || autoLabel(p);
+
+  const nowYear = c => String((c && c.timelineNow && c.timelineNow.year) || "").trim();
+  function pointYear(c, p) {
+    const y = nowYear(c);
+    if (!/^-?\d+$/.test(y) || p.unit !== "years" || !Number.isInteger(Number(p.n))) return "";
+    return String(Number(y) + (p.dir === "future" ? 1 : -1) * Number(p.n));
+  }
+  const subOf = (c, p) => [p.label ? autoLabel(p) : "", pointYear(c, p)].filter(Boolean).join(" · ");
+
+  const pointsOf = c => (Array.isArray(c && c.timeline) ? c.timeline : []).filter(p => p && typeof p === "object" && p.id);
+  function sortPts(list) {
+    return list.map((p, i) => ({ p, i })).sort((a, b) => keyOf(a.p) - keyOf(b.p) || a.i - b.i).map(x => x.p);
+  }
+  const sortedPoints = c => sortPts(pointsOf(c));
+
+  // ── data of a point / of "Now" ────────────────────────────────────────
+  function mapFromDirect(t, fid) {          // older points stored only the focal person's direct family
+    const m = { [fid]: blankNode() };
+    ROLES.forEach(r => (t[r] || []).forEach(id => {
+      if (!id || id === fid) return;
+      if (!m[fid][r].includes(id)) m[fid][r].push(id);
+      const n = m[id] || (m[id] = blankNode());
+      if (!n[BACK[r]].includes(fid)) n[BACK[r]].push(fid);
+    }));
+    return m;
+  }
+
+  function dataOf(c, src) {
+    const d = {
+      name: src.name || "", pronouns: src.pronouns || "", age: src.age || "",
+      image: src.image || "", note: src.note || "",
+      relationships: clone(Array.isArray(src.relationships) ? src.relationships : []),
+      dead: { ...(src.dead && typeof src.dead === "object" ? src.dead : {}) },
+      people: { ...(src.people && typeof src.people === "object" ? src.people : {}) },
+      treeMap: null,
+    };
+    if (src.treeMap && typeof src.treeMap === "object") d.treeMap = clone(src.treeMap);
+    else if (src.tree && typeof src.tree === "object") d.treeMap = mapFromDirect(src.tree, c.id);
+    return d;
+  }
+
+  // A snapshot of the main profile. READ-ONLY use: copies everything, changes nothing.
+  function profileData(c, chars) {
+    let map = {};
+    try { map = clone(buildEffectiveTree(c, chars).map); } catch (_) { map = {}; }
+    if (!map[c.id]) map[c.id] = blankNode();
+    const hasKin = ROLES.some(r => map[c.id][r].length) || Object.keys(map).length > 1;
+    const dead = {};
+    Object.keys(map).forEach(id => { const x = chars.find(y => y.id === id); if (x && x.deceased) dead[id] = true; });
+    if (c.deceased) dead[c.id] = true;
+    return {
+      name: c.name || "", pronouns: c.pronouns || "", age: c.age || "",
+      image: c.refImage || c.titleImage || "", note: c.overview || "",
+      relationships: clone(c.relationships || []),
+      treeMap: hasKin ? map : null, dead, people: {},
+    };
+  }
+
+  const nowIsCustom = c => !!(c && c.timelineNow && c.timelineNow.data);
+  const nowData = (c, chars) => nowIsCustom(c) ? dataOf(c, c.timelineNow.data) : profileData(c, chars);
+
+  function dataFor(c, chars, id) {
+    if (id === NOW) return nowData(c, chars);
+    const p = pointsOf(c).find(x => x.id === id);
+    return p ? dataOf(c, p) : null;
+  }
+
+  function labelOf(chars, d, id) {
+    const x = chars.find(y => y.id === id);
+    if (x) return x.name || "Unnamed";
+    return (d.people && d.people[id]) || "(unknown)";
+  }
+  const isKnown = (chars, d, c, id) => id === c.id || chars.some(y => y.id === id) || !!(d.people && d.people[id]);
+
+  // ══════════════════════════════════════════════════════════════════════
+  // CARD BODY PIECES
+  // ══════════════════════════════════════════════════════════════════════
+  function noteHtml(id, text) {
+    const t = (text || "").trim();
+    if (!t) return "";
+    const long = t.length > NOTE_CHARS || t.split("\n").length > NOTE_LINES;
+    const open = openNotes.has(id);
+    return `<div class="tl-note-wrap${long && !open ? " is-clamped" : ""}">
+      <div class="tl-note">${escHtml(t)}</div>
+      ${long ? `<button type="button" class="tl-note-toggle" data-tl-note="${escHtml(id)}">${open ? "Show less" : "Read more"}</button>` : ""}
+    </div>`;
+  }
+
+  function infoHtml(c, d, id) {
+    const rows = [["Name", d.name], ["Pronouns", d.pronouns], ["Age", d.age], ["Status", d.dead && d.dead[c.id] ? "Deceased" : ""]]
+      .filter(r => r[1]);
+    const table = rows.length
+      ? `<table class="char-table tl-info-table">${rows.map(r => `<tr><td>${r[0]}</td><td>${escHtml(r[1])}</td></tr>`).join("")}</table>` : "";
+    const note = noteHtml(id, d.note);
+    if (!table && !note) return "";
+    return `<div class="tl-info">${table}${note}</div>`;
+  }
+
+  function imageHtml(d) {
+    return d.image ? `<div class="tl-img"><img src="${escHtml(d.image)}" alt="" loading="lazy" /></div>` : "";
+  }
+
+  function relsHtml(c, chars, d) {
+    const rels = d.relationships || [];
+    if (!rels.length) return "";
+    const items = rels.map(r => {
+      const m = r.charId ? chars.find(x => x.id === r.charId) : null;
+      const shown = m ? (m.name || "Unnamed") : (r.name || "Unknown");
+      const img = m && (m.titleImage || m.refImage);
+      const av = img
+        ? `<img class="tl-rel-av" src="${escHtml(img)}" alt="" loading="lazy" />`
+        : `<span class="tl-rel-av tl-rel-av-ph">${escHtml((shown[0] || "?").toUpperCase())}</span>`;
+      const nameHtml = m && !m.mini && m.id !== c.id
+        ? `<a class="tl-rel-name" href="character.html?id=${encodeURIComponent(m.id)}">${escHtml(shown)}</a>`
+        : `<span class="tl-rel-name">${escHtml(shown)}</span>`;
+      return `<div class="tl-rel">
+        ${av}
+        <div class="tl-rel-main">
+          <div>${nameHtml}${r.type ? ` <span class="tl-rel-type">${escHtml(r.type)}</span>` : ""}</div>
+          ${r.description ? `<div class="tl-rel-desc">${escHtml(r.description)}</div>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+    return `<div class="tl-rels"><p class="tl-sec-title">Relationships <span>${rels.length}</span></p><div class="tl-rels-scroll">${items}</div></div>`;
+  }
+
+  // ── mini family tree ────────────────────────────────────────────────────
+  // Builds the SVG for one point. Returns null when there is nobody to draw besides the character.
+  function buildTree(c, chars, d, uid) {
+    const raw = d.treeMap || {};
+    let map = {};
+    Object.keys(raw).forEach(k => {
+      if (!isKnown(chars, d, c, k)) return;
+      const v = raw[k] || {};
+      map[k] = {};
+      ROLES.forEach(r => { map[k][r] = (Array.isArray(v[r]) ? v[r] : []).filter(x => isKnown(chars, d, c, x)); });
+    });
+    if (!map[c.id]) map[c.id] = blankNode();
+    const reach = treeReach(map, c.id, new Set());
+    if (reach.size < 2) return null;
+    const m2 = {};
+    reach.forEach(k => { m2[k] = {}; ROLES.forEach(r => { m2[k][r] = map[k][r].filter(x => reach.has(x)); }); });
+    map = m2;
+
+    const R = T.NODE_R, LINE = 15;
+    const L = layoutFamilyTree(map, c.id);
+    const { pos, gen, unitOf } = L;
+    const get = n => map[n] || blankNode();
+    let defs = `<defs><filter id="${uid}-ds"><feColorMatrix type="saturate" values="0"/></filter>`;
+    let conns = "", nodes = "", n = 0, arcs = false;
+
+    const heart = (x, y) => `<text x="${x}" y="${y}" text-anchor="middle" font-size="13" font-family="serif" fill="var(--ink-light)">♥</text>`;
+    const done = new Set();
+    pos.forEach((q, id) => get(id).partners.forEach(other => {
+      const o = pos.get(other);
+      if (!o || q.y !== o.y) return;
+      const k = [id, other].sort().join("|||");
+      if (done.has(k)) return;
+      done.add(k);
+      const [l, r] = q.x <= o.x ? [q, o] : [o, q];
+      const ua = unitOf.get(id), ub = unitOf.get(other);
+      if (ua && ub && ua.u === ub.u && Math.abs(ua.i - ub.i) === 1) {
+        conns += `<line x1="${l.x + R}" y1="${l.y}" x2="${r.x - R}" y2="${r.y}" class="tl-conn tl-conn-partner"/>` + heart((l.x + r.x) / 2, l.y - 7);
+      } else {
+        arcs = true;
+        const top = l.y - R;
+        conns += `<path d="M${l.x} ${top} C${l.x} ${top - 44},${r.x} ${top - 44},${r.x} ${top}" class="tl-conn tl-conn-partner"/>` + heart((l.x + r.x) / 2, top - 30);
+      }
+    }));
+
+    const groups = new Map();
+    pos.forEach((_, child) => {
+      const ps = get(child).parents.filter(p => pos.has(p) && gen.get(p) === gen.get(child) - 1);
+      if (!ps.length) return;
+      ps.sort((a, b) => pos.get(a).x - pos.get(b).x);
+      const key = ps.join("|||");
+      if (!groups.has(key)) groups.set(key, { parents: ps, children: [] });
+      groups.get(key).children.push(child);
+    });
+    const stagger = new Map();
+    groups.forEach(gr => {
+      const pPos = gr.parents.map(id => pos.get(id));
+      const py = pPos[0].y, cy = pos.get(gr.children[0]).y;
+      const idx = stagger.get(py) || 0;
+      stagger.set(py, idx + 1);
+      const busY = cy - R - 22 - (idx % 3) * 8;
+      const ua = gr.parents.length === 2 ? unitOf.get(gr.parents[0]) : null;
+      const ub = gr.parents.length === 2 ? unitOf.get(gr.parents[1]) : null;
+      const couple = ua && ub && ua.u === ub.u && Math.abs(ua.i - ub.i) === 1 && get(gr.parents[0]).partners.includes(gr.parents[1]);
+      const xs = gr.children.map(ch => pos.get(ch).x);
+      if (couple) {
+        const mx = (pPos[0].x + pPos[1].x) / 2;
+        conns += `<line x1="${mx}" y1="${py}" x2="${mx}" y2="${busY}" class="tl-conn"/>`;
+        xs.push(mx);
+      } else {
+        pPos.forEach(pp => { conns += `<line x1="${pp.x}" y1="${py + R}" x2="${pp.x}" y2="${busY}" class="tl-conn"/>`; xs.push(pp.x); });
+      }
+      const a = Math.min(...xs), b = Math.max(...xs);
+      if (b > a) conns += `<line x1="${a}" y1="${busY}" x2="${b}" y2="${busY}" class="tl-conn"/>`;
+      gr.children.forEach(ch => { const cp = pos.get(ch); conns += `<line x1="${cp.x}" y1="${busY}" x2="${cp.x}" y2="${cp.y - R}" class="tl-conn"/>`; });
+    });
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    pos.forEach((q, id) => {
+      const focal = id === c.id;
+      const person = chars.find(x => x.id === id);
+      const name = focal ? (d.name || c.name || "Unnamed") : labelOf(chars, d, id);
+      const dead = !!(d.dead && d.dead[id]);
+      const img = focal ? (d.image || c.titleImage || c.refImage || "") : (person ? (person.titleImage || person.refImage || "") : "");
+      const r = focal ? R + 4 : R, cid = `${uid}-c${++n}`;
+      minX = Math.min(minX, q.x); maxX = Math.max(maxX, q.x); minY = Math.min(minY, q.y); maxY = Math.max(maxY, q.y);
+      defs += `<clipPath id="${cid}"><circle cx="${q.x}" cy="${q.y}" r="${r}"/></clipPath>`;
+      const imgEl = img
+        ? `<image href="${escHtml(img)}" x="${q.x - r}" y="${q.y - r}" width="${r * 2}" height="${r * 2}" clip-path="url(#${cid})" preserveAspectRatio="xMidYMid slice"${dead ? ` filter="url(#${uid}-ds)" opacity="0.6"` : ""}/>`
+        : `<text x="${q.x}" y="${q.y}" text-anchor="middle" dominant-baseline="central" font-family="Cormorant Garamond,serif" font-size="${Math.round(r * 0.85)}" fill="var(--ink-light)"${dead ? ` opacity="0.6"` : ""}>${escHtml((name[0] || "?").toUpperCase())}</text>`;
+      const ring = focal ? `stroke="var(--ink)" stroke-width="2.5"` : `stroke="var(--border)" stroke-width="1.5"`;
+      const lines = wrapTreeLabel(dead ? `† ${name}` : name, T.LABEL_MAX);
+      const tspans = lines.map((ln, i) => `<tspan x="${q.x}" dy="${i === 0 ? 0 : LINE}">${escHtml(ln)}</tspan>`).join("");
+      const href = person && !person.mini && !focal ? `character.html?id=${encodeURIComponent(id)}` : "";
+      nodes += `<g class="tl-node"${href ? ` data-href="${escHtml(href)}" style="cursor:pointer"` : ""}>
+        <title>${escHtml(name + (dead ? " (deceased)" : ""))}</title>
+        <circle cx="${q.x}" cy="${q.y}" r="${r}" fill="${dead ? "var(--surface)" : "var(--card)"}" ${ring}/>${imgEl}
+        <text x="${q.x}" y="${q.y + r + 16}" text-anchor="middle" font-family="DM Sans,sans-serif" font-size="12" font-weight="${focal ? 600 : 400}"
+          fill="${focal ? "var(--ink)" : dead ? "var(--ink-light)" : "var(--ink-mid)"}" stroke="var(--surface)" stroke-width="4" stroke-linejoin="round" paint-order="stroke">${tspans}</text></g>`;
+    });
+    defs += `</defs>`;
+    const topPad = arcs ? 90 : 40, botPad = 16 + LINE * 2 + 28;
+    const b = { x: minX - R - 54, y: minY - R - 4 - topPad, w: (maxX - minX) + 2 * (R + 54), h: (maxY - minY) + 2 * (R + 4) + topPad + botPad };
+    return { inner: defs + conns + nodes, bounds: b };
+  }
+
+  function treeHtml(c, chars, d, uid) {
+    const t = buildTree(c, chars, d, uid);
+    if (!t) return "";
+    const b = t.bounds;
+    return `<div class="tl-treebox">
+      <p class="tl-sec-title">Family tree</p>
+      <div class="tl-tree-wrap">
+        <svg class="tl-tree-svg" xmlns="http://www.w3.org/2000/svg" viewBox="${b.x} ${b.y} ${b.w} ${b.h}" data-bounds="${b.x} ${b.y} ${b.w} ${b.h}">${t.inner}</svg>
+        <div class="tl-zoom">
+          <button type="button" data-tl-zoom="in" title="Zoom in" aria-label="Zoom in">+</button>
+          <button type="button" data-tl-zoom="out" title="Zoom out" aria-label="Zoom out">−</button>
+          <button type="button" data-tl-zoom="fit" title="Fit to view" aria-label="Fit to view">⤢</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // Pan / zoom for the small trees (drag to pan, Ctrl + scroll or the buttons to zoom).
+  function wireTrees(root) {
+    root.querySelectorAll(".tl-tree-svg").forEach(svg => {
+      if (svg.dataset.wired) return;
+      svg.dataset.wired = "1";
+      const bb = svg.dataset.bounds.split(" ").map(Number);
+      const home = { x: bb[0], y: bb[1], w: bb[2], h: bb[3] };
+      let v = { ...home };
+      const apply = () => svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
+      const scale = () => { const r = svg.getBoundingClientRect(); return Math.max(v.w / (r.width || 1), v.h / (r.height || 1)); };
+      const zoom = (f, cx, cy) => {
+        const nw = Math.min(home.w * 4, Math.max(home.w * 0.12, v.w * f)), k = nw / v.w, nh = v.h * k;
+        const px = cx == null ? v.x + v.w / 2 : cx, py = cy == null ? v.y + v.h / 2 : cy;
+        v = { x: px - (px - v.x) * k, y: py - (py - v.y) * k, w: nw, h: nh };
+        apply();
+      };
+      svg._tlZoom = act => { if (act === "in") zoom(1 / 1.3); else if (act === "out") zoom(1.3); else { v = { ...home }; apply(); } };
+      let drag = null, moved = false;
+      svg.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY }; moved = false; });
+      svg.addEventListener("pointermove", e => {
+        if (!drag) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (!moved && Math.hypot(dx, dy) < 5) return;
+        if (!moved) { moved = true; try { svg.setPointerCapture(e.pointerId); } catch (_) {} svg.classList.add("panning"); }
+        const s = scale();
+        v.x -= dx * s; v.y -= dy * s;
+        drag = { x: e.clientX, y: e.clientY };
+        apply();
+      });
+      const end = () => { drag = null; svg.classList.remove("panning"); setTimeout(() => { moved = false; }, 0); };
+      svg.addEventListener("pointerup", end);
+      svg.addEventListener("pointercancel", end);
+      svg.addEventListener("wheel", e => {
+        if (!(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault();
+        const r = svg.getBoundingClientRect(), s = scale();
+        const cx = v.x + v.w / 2 + (e.clientX - (r.left + r.width / 2)) * s;
+        const cy = v.y + v.h / 2 + (e.clientY - (r.top + r.height / 2)) * s;
+        zoom(Math.exp(e.deltaY * 0.0015), cx, cy);
+      }, { passive: false });
+      svg.addEventListener("click", e => {
+        if (moved) return;
+        const g = e.target.closest("[data-href]");
+        if (g) window.location.href = g.getAttribute("data-href");
+      });
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // TIMELINE TAB
+  // ══════════════════════════════════════════════════════════════════════
+  function bodyHtml(c, chars, id) {
+    const d = dataFor(c, chars, id);
+    if (!d) return "";
+    const uid = "tlt" + id.replace(/[^a-z0-9]/gi, "");
+    const info = infoHtml(c, d, id), img = imageHtml(d);
+    const rels = relsHtml(c, chars, d), tree = treeHtml(c, chars, d, uid);
+    const top = (info || img)
+      ? `<div class="tl-top${info && img ? "" : " tl-single"}">${info}${img}</div>` : "";
+    const bottom = (rels || tree)
+      ? `<div class="tl-bottom${rels && tree ? "" : " tl-single"}">${rels}${tree}</div>` : "";
+    const empty = (!top && !bottom) ? `<p class="tl-empty-body">Nothing filled in for this point yet.</p>` : "";
+    return `<div class="tl-body">${top}${bottom}${empty}</div>`;
+  }
+
+  function cardHtml(c, chars, p) {
+    const isNow = !p, id = isNow ? NOW : p.id, open = openId === id;
+    const side = isNow ? "now" : (keyOf(p) < 0 ? "past" : "future");
+    const title = isNow ? "Now" : titleOf(p);
+    const sub = isNow ? nowYear(c) : subOf(c, p);
+    const actions = open ? `<div class="tl-card-actions">
+        ${isNow && nowIsCustom(c) ? `<span class="tl-badge" title="Edited separately from the profile">edited</span>` : ""}
+        <button type="button" class="tl-btn" data-tl-edit="${escHtml(id)}">Edit</button>
+        ${isNow ? "" : `<button type="button" class="tl-btn tl-btn--danger" data-tl-del="${escHtml(id)}" title="Delete this point" aria-label="Delete this point">✕</button>`}
+      </div>` : "";
+    return `<li class="tl-card tl-card--${side}${open ? " is-open" : ""}">
+      <div class="tl-card-head" data-tl-toggle="${escHtml(id)}" role="button" tabindex="0" aria-expanded="${open}">
+        <span class="tl-chev" aria-hidden="true">▸</span>
+        <span class="tl-card-titles">
+          <span class="tl-card-title">${escHtml(title)}</span>
+          ${sub ? `<span class="tl-card-sub">${escHtml(sub)}</span>` : ""}
+        </span>
+        ${actions}
+      </div>
+      ${open ? bodyHtml(c, chars, id) : ""}
+    </li>`;
+  }
+
+  function renderPanel(c) {
+    const panel = $("#panel-timeline");
+    if (!panel) return;
+    const chars = loadChars();
+    const pts = sortedPoints(c);
+    if (openId && openId !== NOW && !pts.some(p => p.id === openId)) openId = null;
+    const past = pts.filter(p => keyOf(p) < 0), future = pts.filter(p => keyOf(p) > 0);
+    panel.innerHTML = `
+      <div class="tl-panel">
+        <p class="tl-panel-hint">Click a point to unfold it. Everything here is separate from the main profile —
+          editing a point never changes the profile, and “Now” starts as a copy of it.</p>
+        <ol class="tl-list">
+          ${past.map(p => cardHtml(c, chars, p)).join("")}
+          ${cardHtml(c, chars, null)}
+          ${future.map(p => cardHtml(c, chars, p)).join("")}
+        </ol>
+        ${pts.length ? "" : `<p class="tl-empty">No timeline points yet. Use <b>＋ Add</b> at the top right to add one.</p>`}
+      </div>`;
+    wireTrees(panel);
+    if (!panel.dataset.wired) {
+      panel.dataset.wired = "1";
+      panel.addEventListener("click", onPanelClick);
+      panel.addEventListener("keydown", e => {
+        if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-tl-toggle]")) { e.preventDefault(); toggle(e.target.getAttribute("data-tl-toggle")); }
+      });
+    }
+  }
+
+  function toggle(id) {
+    openId = openId === id ? null : id;
+    const c = loadChar();
+    if (c) renderPanel(c);
+  }
+
+  function onPanelClick(e) {
+    const t = e.target.closest("[data-tl-edit],[data-tl-del],[data-tl-note],[data-tl-zoom],[data-tl-toggle]");
+    if (!t) return;
+    if (t.hasAttribute("data-tl-edit")) return openEditor(t.getAttribute("data-tl-edit"));
+    if (t.hasAttribute("data-tl-del")) return deletePoint(t.getAttribute("data-tl-del"));
+    if (t.hasAttribute("data-tl-zoom")) {
+      const svg = t.closest(".tl-tree-wrap")?.querySelector("svg");
+      if (svg && svg._tlZoom) svg._tlZoom(t.getAttribute("data-tl-zoom"));
+      return;
+    }
+    if (t.hasAttribute("data-tl-note")) {
+      const id = t.getAttribute("data-tl-note");
+      if (openNotes.has(id)) openNotes.delete(id); else openNotes.add(id);
+      const c = loadChar();
+      if (c) renderPanel(c);
+      return;
+    }
+    toggle(t.getAttribute("data-tl-toggle"));
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // EDITOR  (one modal for every point and for "Now")
+  // ══════════════════════════════════════════════════════════════════════
+  let ed = null;   // { id (null = new), isNow, c, chars, idx, d, sel }
+
+  function ensureModal() {
+    if ($("#tl-editor-overlay")) return;
+    const wrap = document.createElement("div");
+    wrap.id = "tl-editor-overlay";
+    wrap.className = "editor-overlay";
+    wrap.innerHTML = `
+    <div class="editor-modal" style="max-width:780px">
+      <div class="editor-modal-header">
+        <h2 id="tl-editor-title" class="editor-modal-title">New timeline point</h2>
+        <button type="button" id="tl-editor-close" class="editor-close" aria-label="Close">✕</button>
+      </div>
+      <form id="tl-editor-form" class="editor-form">
+
+        <fieldset class="editor-fieldset" id="tle-when-set">
+          <legend>When</legend>
+          <div class="editor-row">
+            <label>How far from now <input type="number" id="tle-n" min="0" step="any" placeholder="e.g. 3" /></label>
+            <label>Unit
+              <select id="tle-unit"><option value="days">days</option><option value="months">months</option><option value="years" selected>years</option></select>
+            </label>
+            <label>Direction
+              <select id="tle-dir"><option value="past">before now</option><option value="future">after now</option></select>
+            </label>
+          </div>
+          <div class="editor-row">
+            <label>Label (optional) <input type="text" id="tle-label" placeholder="e.g. The summer of the fire" />
+              <span class="editor-field-hint">Shown on the timeline instead of “3 years earlier”.</span></label>
+          </div>
+          <div class="editor-row" id="tle-start-row">
+            <label>Start from
+              <select id="tle-start"></select>
+              <span class="editor-field-hint">Copies that moment's info into this new point. It stays a copy — nothing is linked.</span></label>
+          </div>
+        </fieldset>
+
+        <fieldset class="editor-fieldset" id="tle-year-set" style="display:none">
+          <legend>Now</legend>
+          <label class="editor-label-full">Year (optional)
+            <input type="text" id="tle-year" placeholder="e.g. 1204" />
+            <span class="editor-field-hint">Any text works. If it is a plain number, points measured in whole years show their own year too.</span>
+          </label>
+          <p class="editor-field-hint" id="tle-now-note" style="margin-top:.6rem"></p>
+        </fieldset>
+
+        <fieldset class="editor-fieldset">
+          <legend>Info at this point</legend>
+          <div class="editor-row">
+            <label>Name <input type="text" id="tle-name" /></label>
+            <label>Pronouns <input type="text" id="tle-pronouns" /></label>
+            <label>Age <input type="text" id="tle-age" /></label>
+          </div>
+          <div class="editor-row">
+            <label>Picture URL <input type="url" id="tle-image" placeholder="https://…" /></label>
+          </div>
+          <label class="editor-label-full">Note
+            <textarea id="tle-note" rows="5" placeholder="What happens here? Any length — long notes are collapsible."></textarea>
+          </label>
+        </fieldset>
+
+        <fieldset class="editor-fieldset">
+          <legend>Relationships</legend>
+          <table class="gallery-editor-table tl-rel-table">
+            <thead><tr><th>Name</th><th>Relationship type</th><th>Description</th><th></th></tr></thead>
+            <tbody id="tle-rel-rows"></tbody>
+          </table>
+          <button type="button" id="tle-rel-add" class="add-gallery-btn">+ Add Relationship</button>
+        </fieldset>
+
+        <fieldset class="editor-fieldset">
+          <legend>Family tree</legend>
+          <p class="editor-field-hint" style="margin-bottom:.6rem">Pick anyone on the tree and set their parents, partners and children. Names that aren't characters on the site are kept only inside this point.
+            “Deceased” only applies to this point in time.</p>
+          <div id="tle-fam"></div>
+        </fieldset>
+
+        <div class="editor-actions">
+          <div class="editor-delete-zone">
+            <button type="button" id="tle-delete" class="editor-btn-delete" style="display:none">Delete Point</button>
+            <button type="button" id="tle-reset" class="editor-btn-delete" style="display:none">Reset to profile</button>
+          </div>
+          <button type="button" class="editor-btn-cancel" id="tle-cancel">Cancel</button>
+          <button type="submit" class="editor-btn-save">Save</button>
+        </div>
+      </form>
+    </div>`;
+    document.body.appendChild(wrap);
+
+    $("#tl-editor-close").addEventListener("click", closeEditor);
+    $("#tle-cancel").addEventListener("click", closeEditor);
+    $("#tl-editor-form").addEventListener("submit", savePoint);
+    $("#tle-delete").addEventListener("click", () => { if (ed && ed.id) deletePoint(ed.id, true); });
+    $("#tle-reset").addEventListener("click", resetNow);
+    $("#tle-rel-add").addEventListener("click", () => addRelRow());
+    $("#tle-start").addEventListener("change", onStartChange);
+
+    const fam = $("#tle-fam");
+    fam.addEventListener("change", e => {
+      if (e.target.id === "tle-fam-sel") { ed.sel = e.target.value; renderFam(); }
+      else if (e.target.id === "tle-fam-dead") { if (e.target.checked) ed.d.dead[ed.sel] = true; else delete ed.d.dead[ed.sel]; }
+    });
+    fam.addEventListener("click", e => {
+      const rm = e.target.closest("[data-tl-rm]");
+      if (rm) return removeLink(rm.getAttribute("data-tl-rm"), rm.getAttribute("data-id"));
+      const add = e.target.closest("[data-tl-add-role]");
+      if (add) addLink(add.getAttribute("data-tl-add-role"));
+    });
+    fam.addEventListener("keydown", e => {
+      if (e.key !== "Enter" || !e.target.matches("[data-tl-input]")) return;
+      e.preventDefault();
+      addLink(e.target.getAttribute("data-tl-input"));
+    });
+  }
+
+  const val = id => ($("#" + id)?.value || "").trim();
+
+  // ── family tree section ────────────────────────────────────────────────
+  function famMap() {
+    const d = ed.d;
+    if (!d.treeMap) d.treeMap = {};
+    if (!d.treeMap[ed.c.id]) d.treeMap[ed.c.id] = blankNode();
+    return d.treeMap;
+  }
+  const edLabel = id => id === ed.c.id ? (val("tle-name") || ed.d.name || ed.c.name || "This character") : labelOf(ed.chars, ed.d, id);
+
+  function renderFam() {
+    const host = $("#tle-fam");
+    if (!host) return;
+    const map = famMap();
+    if (!map[ed.sel]) ed.sel = ed.c.id;
+    ensureDatalist("tl-people-list", peopleOptionsHtml(ed.chars, ed.sel));
+    const ids = Object.keys(map).filter(id => isKnown(ed.chars, ed.d, ed.c, id));
+    ids.sort((a, b) => (a === ed.c.id ? -1 : b === ed.c.id ? 1 : edLabel(a).localeCompare(edLabel(b))));
+    const options = ids.map(id => `<option value="${escHtml(id)}"${id === ed.sel ? " selected" : ""}>${escHtml(edLabel(id))}${id === ed.c.id ? " (this character)" : ""}</option>`).join("");
+    const node = map[ed.sel];
+    const section = (role, title, cls) => {
+      const pills = node[role].filter(id => isKnown(ed.chars, ed.d, ed.c, id)).map(id => `
+        <span class="tree-pill">${escHtml(edLabel(id))}
+          <button type="button" class="tree-pill-rm" data-tl-rm="${role}" data-id="${escHtml(id)}" title="Remove">✕</button></span>`).join("");
+      return `<div class="tree-sb-section tl-tree-section">
+        <p class="tree-sb-role ${cls}">${title}</p>
+        <div class="tree-pills">${pills || '<span class="tree-pill-empty">None</span>'}</div>
+        <div class="tree-add-row">
+          <input type="text" class="tree-add-input" data-tl-input="${role}" list="tl-people-list" placeholder="Add name…" autocomplete="off" />
+          <button type="button" class="tree-add-btn" data-tl-add-role="${role}" title="Add">+</button>
+        </div>
+      </div>`;
+    };
+    host.innerHTML = `
+      <div class="tl-fam-top">
+        <label class="tl-fam-pick">Editing the family of
+          <select id="tle-fam-sel">${options}</select></label>
+        <label class="tree-sb-check"><input type="checkbox" id="tle-fam-dead" ${ed.d.dead[ed.sel] ? "checked" : ""}/> <span>Deceased at this point</span></label>
+      </div>
+      <div class="tl-tree-grid">
+        ${section("parents", "Parents", "tree-sb-role--parent")}
+        ${section("partners", "Partners", "tree-sb-role--partner")}
+        ${section("children", "Children", "tree-sb-role--child")}
+      </div>
+      <p class="tl-msg" id="tle-fam-msg" aria-live="polite"></p>`;
+  }
+
+  const famMsg = t => { const m = $("#tle-fam-msg"); if (m) m.textContent = t || ""; };
+
+  function addLink(role) {
+    const input = $(`[data-tl-input="${role}"]`, $("#tle-fam"));
+    const text = (input?.value || "").trim();
+    if (!text) return;
+    const map = famMap();
+    const found = findPeople(ed.chars, text, ed.idx);
+    let id;
+    if (found.length > 1) return famMsg(`More than one character is called “${text}” — pick one from the suggestions (the entries with the fandom in brackets).`);
+    if (found.length === 1) id = found[0].id;
+    else {
+      const k = normName(text);
+      id = Object.keys(ed.d.people).find(x => normName(ed.d.people[x]) === k);
+      if (!id) { id = "L" + generateId(); ed.d.people[id] = text; }
+    }
+    if (id === ed.sel) return famMsg("A person can’t be their own relative.");
+    const node = map[ed.sel];
+    if (node[role].includes(id)) return famMsg(`${text} is already listed here.`);
+    node[role].push(id);
+    const other = map[id] || (map[id] = blankNode());
+    if (!other[BACK[role]].includes(ed.sel)) other[BACK[role]].push(ed.sel);
+    renderFam();
+    $(`[data-tl-input="${role}"]`, $("#tle-fam"))?.focus();
+  }
+
+  function removeLink(role, id) {
+    const map = famMap();
+    map[ed.sel][role] = map[ed.sel][role].filter(x => x !== id);
+    if (map[id]) map[id][BACK[role]] = map[id][BACK[role]].filter(x => x !== ed.sel);
+    // anybody no longer connected to this character falls off the tree
+    const reach = treeReach(map, ed.c.id, new Set());
+    Object.keys(map).forEach(k => { if (!reach.has(k)) delete map[k]; });
+    Object.values(map).forEach(nd => ROLES.forEach(r => { nd[r] = nd[r].filter(x => reach.has(x)); }));
+    if (!map[ed.sel]) ed.sel = ed.c.id;
+    renderFam();
+  }
+
+  // ── relationships section ──────────────────────────────────────────────
+  function addRelRow(rel) {
+    rel = rel || {};
+    const tbody = $("#tle-rel-rows");
+    if (!tbody) return;
+    const person = rel.charId ? ed.chars.find(c => c.id === rel.charId) : null;
+    const label = person ? ed.idx.labelOf.get(person.id) : (rel.name || "");
+    const tr = document.createElement("tr");
+    tr.className = "tl-rel-row";
+    tr.dataset.charId = person ? person.id : "";
+    tr.dataset.origLabel = label;
+    tr.dataset.canon = rel.canon || "";
+    tr.dataset.link = rel.link || "";
+    tr.innerHTML = `
+      <td><input type="text" class="tl-r-name" list="tl-rel-list" placeholder="Name" autocomplete="off" value="${escHtml(label)}" /></td>
+      <td><input type="text" class="tl-r-type" placeholder="e.g. best friend, rival" value="${escHtml(rel.type || "")}" /></td>
+      <td><textarea class="tl-r-desc" rows="2" placeholder="Short description…">${escHtml(rel.description || "")}</textarea></td>
+      <td><button type="button" class="rm-rel-row" title="Remove">✕</button></td>`;
+    tr.querySelector(".rm-rel-row").addEventListener("click", () => tr.remove());
+    tbody.appendChild(tr);
+  }
+
+  // ── open / fill / collect ──────────────────────────────────────────────
+  function fillForm() {
+    const d = ed.d;
+    $("#tle-name").value = d.name;
+    $("#tle-pronouns").value = d.pronouns;
+    $("#tle-age").value = d.age;
+    $("#tle-image").value = d.image;
+    $("#tle-note").value = d.note;
+    $("#tle-rel-rows").innerHTML = "";
+    d.relationships.forEach(r => addRelRow(r));
+    ed.sel = ed.c.id;
+    renderFam();
+  }
+
+  function onStartChange() {
+    if (!ed || ed.id) return;
+    const v = $("#tle-start").value;
+    ed.d = v ? clone(dataFor(ed.c, ed.chars, v)) : dataOf(ed.c, {});
+    fillForm();
+  }
+
+  function openEditor(pointId) {
+    const c = loadChar();
+    if (!c) return;
+    ensureModal();
+    const chars = loadChars();
+    const isNow = pointId === NOW;
+    const p = pointId && !isNow ? pointsOf(c).find(x => x.id === pointId) : null;
+    ed = {
+      id: p ? p.id : (isNow ? NOW : null), isNow, c, chars, idx: buildPeopleIndex(chars), sel: c.id,
+      d: isNow ? nowData(c, chars) : p ? dataOf(c, p) : dataOf(c, {}),
+    };
+    ensureDatalist("tl-rel-list", peopleOptionsHtml(chars, c.id));
+
+    $("#tl-editor-title").textContent = isNow ? "Edit Now" : p ? "Edit timeline point" : "New timeline point";
+    $("#tle-when-set").style.display = isNow ? "none" : "";
+    $("#tle-year-set").style.display = isNow ? "" : "none";
+    $("#tle-start-row").style.display = p ? "none" : "";
+    $("#tle-delete").style.display = p ? "" : "none";
+    $("#tle-reset").style.display = isNow && nowIsCustom(c) ? "" : "none";
+
+    if (isNow) {
+      $("#tle-year").value = nowYear(c);
+      $("#tle-now-note").textContent = nowIsCustom(c)
+        ? "This is Now's own copy. It no longer follows the profile — “Reset to profile” copies the profile over it again."
+        : "Now currently mirrors the profile. As soon as you save, it becomes its own copy and stops following the profile (and the profile is never changed).";
+    } else if (p) {
+      $("#tle-n").value = fmtN(p.n);
+      $("#tle-unit").value = p.unit;
+      $("#tle-dir").value = p.dir;
+      $("#tle-label").value = p.label || "";
+    } else {
+      $("#tle-n").value = "";
+      $("#tle-unit").value = "years";
+      $("#tle-dir").value = "past";
+      $("#tle-label").value = "";
+      const opts = [`<option value="">Blank</option>`, `<option value="${NOW}">Copy of Now</option>`]
+        .concat(sortedPoints(c).map(q => `<option value="${escHtml(q.id)}">Copy of “${escHtml(titleOf(q))}”</option>`));
+      $("#tle-start").innerHTML = opts.join("");
+      $("#tle-start").value = "";
+    }
+    fillForm();
+    $("#tl-editor-overlay").classList.add("open");
+    document.body.style.overflow = "hidden";
+    (isNow ? $("#tle-year") : $("#tle-n")).focus();
+  }
+
+  function closeEditor() {
+    $("#tl-editor-overlay")?.classList.remove("open");
+    document.body.style.overflow = "";
+    ed = null;
+  }
+
+  // Reads the plain fields + relationship rows into ed.d. Returns false (after telling the user) on a problem.
+  function collect() {
+    const d = ed.d;
+    d.name = val("tle-name"); d.pronouns = val("tle-pronouns"); d.age = val("tle-age");
+    d.note = ($("#tle-note").value || "").trim();
+    d.image = val("tle-image");
+    if (d.image && !cleanUrl(d.image)) { alert("That picture URL isn’t allowed."); return false; }
+
+    const rows = Array.from(document.querySelectorAll("#tle-rel-rows .tl-rel-row")).map(tr => ({
+      tr,
+      name: (tr.querySelector(".tl-r-name")?.value || "").trim(),
+      type: (tr.querySelector(".tl-r-type")?.value || "").trim(),
+      description: (tr.querySelector(".tl-r-desc")?.value || "").trim(),
+    })).filter(r => r.name || r.type || r.description);
+    if (rows.some(r => !r.name)) { alert("Every relationship needs a name — fill in the Name column (or remove the row)."); return false; }
+    const ambiguous = [];
+    rows.forEach(r => {
+      const prev = r.tr.dataset.charId ? ed.chars.find(c => c.id === r.tr.dataset.charId) : null;
+      if (prev && r.name === r.tr.dataset.origLabel) { r.person = prev; return; }
+      const found = findPeople(ed.chars, r.name, ed.idx);
+      if (found.length === 1) r.person = found[0];
+      else if (found.length > 1) ambiguous.push(r.name);
+    });
+    if (ambiguous.length) {
+      alert(`More than one character is called: ${[...new Set(ambiguous)].join(", ")}.\nPick one from the suggestions (the entries with the fandom in brackets).`);
+      return false;
+    }
+    if (rows.some(r => r.person && r.person.id === ed.c.id)) { alert("A character can’t have a relationship with themselves."); return false; }
+    d.relationships = rows.map(r => ({
+      charId: r.person ? r.person.id : null,
+      name: r.person ? r.person.name : r.name,       // a name that matches nobody stays plain text
+      type: r.type,
+      canon: r.tr.dataset.canon || "",
+      link: r.tr.dataset.link || "",
+      description: r.description,
+    }));
+    return true;
+  }
+
+  // Tidy the working data before saving: drop orphans, store null when there is no tree.
+  function finalize(d, focal) {
+    let map = d.treeMap;
+    if (map) {
+      if (!map[focal]) map[focal] = blankNode();
+      const reach = treeReach(map, focal, new Set());
+      Object.keys(map).forEach(k => { if (!reach.has(k)) delete map[k]; });
+      Object.values(map).forEach(nd => ROLES.forEach(r => { nd[r] = nd[r].filter(x => reach.has(x)); }));
+      if (reach.size < 2) map = null;
+    }
+    d.treeMap = map;
+    const keep = k => k === focal || (map && map[k]);
+    Object.keys(d.dead).forEach(k => { if (!d.dead[k] || !keep(k)) delete d.dead[k]; });
+    Object.keys(d.people).forEach(k => { if (!map || !map[k]) delete d.people[k]; });
+    return d;
+  }
+
+  async function savePoint(e) {
+    e.preventDefault();
+    if (!ed) return;
+    let n = 0;
+    if (!ed.isNow) {
+      n = Number(val("tle-n"));
+      if (!(n > 0)) { alert("Enter how far from now this point is — a number above 0 (for example 3 years, 6 months or 10 days)."); $("#tle-n").focus(); return; }
+    }
+    if (!collect()) return;
+
+    const chars = loadChars();
+    const c = chars.find(x => x.id === ed.c.id);
+    if (!c) { alert("Couldn’t find this character in storage. Try reloading the page."); return; }
+    const d = finalize(ed.d, c.id);
+    const now = new Date().toISOString();
+    let focus = NOW;
+
+    if (ed.isNow) {
+      const y = val("tle-year");
+      c.timelineNow = { year: y, data: d };
+    } else {
+      const list = Array.isArray(c.timeline) ? c.timeline : [];
+      const existing = ed.id ? list.find(p => p.id === ed.id) : null;
+      const point = {
+        id: existing ? existing.id : generateId(),
+        dir: val("tle-dir") === "future" ? "future" : "past",
+        n,
+        unit: ["days", "months", "years"].includes(val("tle-unit")) ? val("tle-unit") : "years",
+        label: val("tle-label"),
+        ...d,
+        tree: null,                                   // older versions kept only direct family here; treeMap replaces it
+        createdAt: existing ? (existing.createdAt || now) : now,
+        updatedAt: now,
+      };
+      c.timeline = existing ? list.map(p => (p.id === existing.id ? point : p)) : [...list, point];
+      focus = point.id;
+    }
+    // only the timeline fields changed — the profile itself is untouched
+    const saving = saveCharacters(chars);
+    closeEditor();
+    openId = focus;
+    renderPanel(c);
+    const ok = await saving;
+    if (!ok) alert("The timeline couldn’t be synced to GitHub. It is saved on this device — check the sync icon and try again.");
+  }
+
+  async function resetNow() {
+    if (!ed || !ed.isNow) return;
+    if (!confirm("Reset “Now” to the current profile? Your edits to Now are replaced by a fresh mirror of the profile.")) return;
+    const chars = loadChars();
+    const c = chars.find(x => x.id === ed.c.id);
+    if (!c) return;
+    const y = val("tle-year") || nowYear(c);
+    c.timelineNow = y ? { year: y } : undefined;
+    if (!c.timelineNow) delete c.timelineNow;
+    c.updatedAt = new Date().toISOString();
+    const saving = saveCharacters(chars);
+    closeEditor();
+    openId = NOW;
+    renderPanel(c);
+    await saving;
+  }
+
+  async function deletePoint(id, fromEditor) {
+    const chars = loadChars();
+    const c = chars.find(x => x.id === charId());
+    if (!c) return;
+    const p = pointsOf(c).find(x => x.id === id);
+    if (!p) return;
+    if (!confirm(`Delete the timeline point “${titleOf(p)}”? This cannot be undone.`)) return;
+    c.timeline = (c.timeline || []).filter(x => x.id !== id);
+    c.updatedAt = new Date().toISOString();
+    openNotes.delete(id);
+    if (openId === id) openId = null;
+    const saving = saveCharacters(chars);
+    if (fromEditor) closeEditor();
+    renderPanel(c);
+    const ok = await saving;
+    if (!ok) alert("The point was removed on this device, but syncing to GitHub failed — it may reappear after a refresh.");
+  }
+
+  // ── entry points used by script.js ─────────────────────────────────────
+  function render(character) { renderPanel(character); }
+
+  window.TL = { render, openEditor, _resolveData: dataFor };
+})();
+
+// ══════════════════════════════════════════════════════════════════════
+// RELATIONSHIP WEB
+// A force-directed graph of every relationship on the site.
+// Relies on script.js (getCharacters, loadFromGist, isConnected, setStatus, escHtml,
+// searchMatch, wrapTreeLabel, openMiniProfile).
+// ══════════════════════════════════════════════════════════════════════
+
+(function () {
+  const root = document.getElementById("web-root");
+  if (!root) return;
+
+  const NS = "http://www.w3.org/2000/svg";
+
+  // Relationship types are free text, so the colour is guessed from keywords.
+  const CATS = [
+    { key: "family",  label: "Family",            color: "#6fa07c", re: /\b(famil|parent|mother|father|mom\b|dad\b|mum\b|sibling|brother|sister|child|son\b|daughter|cousin|aunt|uncle|niece|nephew|grand|twin|guardian|adopt|step)/ },
+    { key: "romance", label: "Romantic",          color: "#cf7b9d", re: /\b(love|lover|spouse|husband|wife|boyfriend|girlfriend|fianc|crush|romanc|dating|married|marri|ex\b|soulmate|couple|flirt|sweetheart|significant|(life|romantic) partner)/ },
+    { key: "rival",   label: "Rivals & enemies",  color: "#d08a55", re: /\b(rival|enem|nemes|foe|antagon|hate|villain|opponent|archenem|betray)/ },
+    { key: "friend",  label: "Friends & allies",  color: "#6c97cf", re: /\b(friend|bestie|buddy|pal\b|ally|allies|companion|colleague|teammate|mentor|student|crew|bff|sidekick|roommate|neighbo|co-?worker|boss|employ|partner)/ },
+    { key: "other",   label: "Other",             color: "#9a948b", re: null },
+  ];
+  function catOf(text) {
+    const t = String(text || "").toLowerCase();
+    return CATS.find(c => c.re && c.re.test(t)) || CATS[CATS.length - 1];
+  }
+
+  const fandomColor = f => {
+    let h = 0;
+    for (let i = 0; i < f.length; i++) h = (h * 31 + f.charCodeAt(i)) >>> 0;
+    return `hsl(${h % 360}, 42%, 56%)`;
+  };
+  const fandomOf = c => (c.fandom || "").trim() || "Uncategorized";
+  const svgEl = (tag, attrs) => {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) Object.keys(attrs).forEach(k => e.setAttribute(k, attrs[k]));
+    return e;
+  };
+
+  // ── state ────────────────────────────────────────────────────────────
+  const state = {
+    fandom: "", hideIsolated: true, showMinis: true,
+    cats: new Set(CATS.map(c => c.key)),
+    q: "", selected: null, hover: null,
+    catCounts: {}, isolated: 0, totalPairs: 0, totalChars: 0,
+  };
+  let nodes = [], edges = [];
+  const byId = new Map();
+  const posCache = new Map();
+  let view = null, bounds = null, touched = false, fitW = 1000;
+  let svg, panel, emptyEl, gEdges, gNodes;
+  let raf = null, temp = 0;
+
+  // ── shell (built once) ───────────────────────────────────────────────
+  root.innerHTML = `
+    <div class="web-controls">
+      <label>Fandom <select id="web-fandom"><option value="">All fandoms</option></select></label>
+      <input type="search" id="web-search" placeholder="Find a character…" autocomplete="off" />
+      <label class="web-check"><input type="checkbox" id="web-hide-iso" checked /> Hide characters without relationships</label>
+      <label class="web-check"><input type="checkbox" id="web-minis" checked /> Mini profiles</label>
+      <button type="button" class="web-btn" id="web-relayout" title="Throw the layout away and arrange everyone again">Re-arrange</button>
+      <span class="web-hint">Drag nodes · scroll or pinch to zoom · click for details · double-click to open</span>
+    </div>
+    <div class="web-body">
+      <div class="web-canvas-wrap">
+        <svg id="web-svg" class="web-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="web-zoom">
+          <button type="button" data-z="in"  title="Zoom in"  aria-label="Zoom in">+</button>
+          <button type="button" data-z="out" title="Zoom out" aria-label="Zoom out">−</button>
+          <button type="button" data-z="fit" title="Fit to view" aria-label="Fit to view">⤢</button>
+        </div>
+        <div class="web-empty" id="web-empty"></div>
+      </div>
+      <aside class="web-panel" id="web-panel"></aside>
+    </div>`;
+  svg = document.getElementById("web-svg");
+  panel = document.getElementById("web-panel");
+  emptyEl = document.getElementById("web-empty");
+
+  // ── graph data ───────────────────────────────────────────────────────
+  function buildGraph() {
+    const chars = getCharacters();
+    state.totalChars = chars.filter(c => !c.mini).length;
+    const cand = chars.filter(c => state.showMinis || !c.mini);
+    const candById = new Map(cand.map(c => [c.id, c]));
+
+    // one edge per pair of characters, no matter which side(s) listed the relationship
+    const pairs = new Map();
+    cand.forEach(c => (c.relationships || []).forEach(r => {
+      if (!r.charId || r.charId === c.id || !candById.has(r.charId)) return;
+      const [a, b] = [c.id, r.charId].sort();
+      const key = a + "|" + b;
+      if (!pairs.has(key)) pairs.set(key, { a, b, items: [] });
+      pairs.get(key).items.push({ from: c.id, type: (r.type || "").trim(), canon: r.canon });
+    }));
+    pairs.forEach(p => { p.cat = catOf(p.items.map(i => i.type).join(" ")); });
+
+    state.catCounts = {};
+    CATS.forEach(c => { state.catCounts[c.key] = 0; });
+    pairs.forEach(p => { state.catCounts[p.cat.key]++; });
+    state.totalPairs = pairs.size;
+
+    const linked = new Set();
+    pairs.forEach(p => { linked.add(p.a); linked.add(p.b); });
+    state.isolated = cand.filter(c => !c.mini && !linked.has(c.id)).length;
+
+    let list = [...pairs.values()].filter(p => state.cats.has(p.cat.key));
+    let ids;
+    if (state.fandom) {
+      const inFandom = new Set(cand.filter(c => fandomOf(c) === state.fandom).map(c => c.id));
+      list = list.filter(p => inFandom.has(p.a) || inFandom.has(p.b));       // keep their links to other fandoms too
+      ids = new Set(inFandom);
+      list.forEach(p => { ids.add(p.a); ids.add(p.b); });
+    } else {
+      ids = new Set(cand.map(c => c.id));
+    }
+    if (state.hideIsolated) {
+      const used = new Set();
+      list.forEach(p => { used.add(p.a); used.add(p.b); });
+      ids = new Set([...ids].filter(id => used.has(id)));
+    }
+
+    // nodes (reuse cached positions so filtering doesn't scramble the layout)
+    const fandoms = [...new Set(cand.map(fandomOf))].sort();
+    const seen = new Map();
+    byId.clear();
+    nodes = cand.filter(c => ids.has(c.id)).map(c => {
+      const f = fandomOf(c);
+      const k = seen.get(f) || 0;
+      seen.set(f, k + 1);
+      const cached = posCache.get(c.id);
+      const ang = (fandoms.indexOf(f) / Math.max(1, fandoms.length)) * Math.PI * 2 + k * 0.5;
+      const rad = 200 + (k % 4) * 50 + (cand.length > 40 ? 120 : 0);
+      const n = {
+        id: c.id, c, name: c.name || "Unnamed", mini: !!c.mini, fandom: f,
+        img: c.titleImage || c.refImage || "", color: fandomColor(f),
+        x: cached ? cached.x : Math.cos(ang) * rad, y: cached ? cached.y : Math.sin(ang) * rad,
+        vx: 0, vy: 0, fx: 0, fy: 0, pinned: false, deg: 0, r: 20, fresh: !cached,
+      };
+      byId.set(n.id, n);
+      return n;
+    });
+
+    edges = list.map(p => {
+      const a = byId.get(p.a), b = byId.get(p.b);
+      if (!a || !b) return null;
+      a.deg++; b.deg++;
+      const types = [...new Set(p.items.map(i => i.type).filter(Boolean))];
+      return { a, b, cat: p.cat, items: p.items, label: types.join(" / ").slice(0, 44) };
+    }).filter(Boolean);
+
+    nodes.forEach(n => { n.r = (n.mini ? 14 : 20) + Math.min(n.deg, 10) * 1.8; });
+    if (state.selected && !byId.has(state.selected)) state.selected = null;
+    if (state.hover && !byId.has(state.hover)) state.hover = null;
+  }
+
+  // ── physics ──────────────────────────────────────────────────────────
+  const REPEL = 14000, LINK = 120, SPRING = 0.035, GRAVITY = 0.012;
+
+  function step(maxMove) {
+    const N = nodes, n = N.length;
+    for (let i = 0; i < n; i++) { N[i].fx = 0; N[i].fy = 0; }
+    for (let i = 0; i < n; i++) {
+      const a = N[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = N[j];
+        let dx = a.x - b.x, dy = a.y - b.y;
+        let d2 = dx * dx + dy * dy;
+        if (d2 < 1) { dx = ((i * 7919 + j) % 13 - 6) / 6 + 0.3; dy = ((j * 104729 + i) % 11 - 5) / 5 + 0.3; d2 = dx * dx + dy * dy; }
+        const d = Math.sqrt(d2);
+        let f = REPEL / d2;
+        const min = a.r + b.r + 36;                       // never let circles (and labels) touch
+        if (d < min) f += (min - d) * 0.6;
+        const fx = dx / d * f, fy = dy / d * f;
+        a.fx += fx; a.fy += fy; b.fx -= fx; b.fy -= fy;
+      }
+    }
+    for (const e of edges) {
+      const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (d - (LINK + e.a.r + e.b.r)) * SPRING;
+      const fx = dx / d * f, fy = dy / d * f;
+      e.a.fx += fx; e.a.fy += fy; e.b.fx -= fx; e.b.fy -= fy;
+    }
+    for (let i = 0; i < n; i++) {
+      const a = N[i];
+      a.fx -= a.x * GRAVITY; a.fy -= a.y * GRAVITY;
+      if (a.pinned) { a.vx = a.vy = 0; continue; }
+      a.vx = (a.vx + a.fx) * 0.6; a.vy = (a.vy + a.fy) * 0.6;
+      const sp = Math.sqrt(a.vx * a.vx + a.vy * a.vy);
+      if (sp > maxMove) { a.vx *= maxMove / sp; a.vy *= maxMove / sp; }
+      a.x += a.vx; a.y += a.vy;
+    }
+  }
+
+  function prerun() {
+    const iter = nodes.length > 250 ? 150 : nodes.length ? (nodes.every(n => !n.fresh) ? 90 : 320) : 0;
+    for (let t = 0; t < iter; t++) step(60 * (1 - t / iter) + 1.5);
+  }
+
+  function savePositions() { nodes.forEach(n => posCache.set(n.id, { x: n.x, y: n.y })); }
+
+  function reheat(t) {
+    temp = Math.max(temp, t);
+    if (!raf) raf = requestAnimationFrame(loop);
+  }
+  function loop() {
+    raf = null;
+    if (temp < 1.2) { savePositions(); return; }
+    step(temp);
+    temp *= 0.965;
+    place();
+    raf = requestAnimationFrame(loop);
+  }
+
+  // ── drawing ──────────────────────────────────────────────────────────
+  function draw() {
+    svg.innerHTML = "";
+    gEdges = svgEl("g");
+    gNodes = svgEl("g");
+    svg.append(gEdges, gNodes);
+
+    edges.forEach(e => {
+      const g = svgEl("g", { class: "web-edge" });
+      const line = svgEl("line", { class: "web-edge-line", stroke: e.cat.color });
+      const hit = svgEl("line", { class: "web-edge-hit" });
+      const tip = svgEl("title");
+      tip.textContent = `${e.a.name} ↔ ${e.b.name}` + e.items.map(i => {
+        const from = i.from === e.a.id ? e.a.name : e.b.name;
+        return i.type ? `\n${from}: ${i.type}` : "";
+      }).join("");
+      hit.appendChild(tip);
+      const text = svgEl("text", { class: "web-elabel" });
+      text.textContent = e.label;
+      g.append(line, hit, text);
+      gEdges.appendChild(g);
+      e.g = g; e.line = line; e.hit = hit; e.text = text;
+    });
+
+    nodes.forEach((n, i) => {
+      const g = svgEl("g", { class: "web-node" + (n.mini ? " mini" : ""), "data-id": n.id });
+      const tip = svgEl("title");
+      tip.textContent = n.name + (n.fandom ? " — " + n.fandom : "") + (n.mini ? " (mini profile)" : "");
+      const ring = svgEl("circle", { class: "web-ring", r: n.r, stroke: n.color });
+      const init = svgEl("text", { class: "web-initial", "font-size": Math.round(n.r * 0.95) });
+      init.textContent = (n.name[0] || "?").toUpperCase();
+      g.append(tip, ring, init);
+      if (n.img) {
+        const cid = "wc" + i;
+        const cp = svgEl("clipPath", { id: cid });
+        cp.appendChild(svgEl("circle", { r: n.r - 1.5 }));
+        g.append(cp, svgEl("image", {
+          href: n.img, x: -n.r, y: -n.r, width: n.r * 2, height: n.r * 2,
+          preserveAspectRatio: "xMidYMid slice", "clip-path": `url(#${cid})`,
+        }));
+      }
+      const label = svgEl("text", { class: "web-label", y: n.r + 14 });
+      wrapTreeLabel(n.name, 16).forEach((line, li) => {
+        const ts = svgEl("tspan", { x: 0, dy: li ? 12 : 0 });
+        ts.textContent = line;
+        label.appendChild(ts);
+      });
+      g.appendChild(label);
+      gNodes.appendChild(g);
+      n.g = g;
+    });
+  }
+
+  function place() {
+    nodes.forEach(n => n.g && n.g.setAttribute("transform", `translate(${n.x.toFixed(1)},${n.y.toFixed(1)})`));
+    edges.forEach(e => {
+      const x1 = e.a.x.toFixed(1), y1 = e.a.y.toFixed(1), x2 = e.b.x.toFixed(1), y2 = e.b.y.toFixed(1);
+      [e.line, e.hit].forEach(l => { l.setAttribute("x1", x1); l.setAttribute("y1", y1); l.setAttribute("x2", x2); l.setAttribute("y2", y2); });
+      e.text.setAttribute("x", ((e.a.x + e.b.x) / 2).toFixed(1));
+      e.text.setAttribute("y", ((e.a.y + e.b.y) / 2 - 5).toFixed(1));
+    });
+  }
+
+  function applyHighlight() {
+    const focus = state.hover || state.selected;
+    let near = null;
+    if (focus) {
+      near = new Set([focus]);
+      edges.forEach(e => { if (e.a.id === focus) near.add(e.b.id); else if (e.b.id === focus) near.add(e.a.id); });
+    }
+    let hits = null;
+    if (state.q) hits = new Set(nodes.filter(n => searchMatch(n.c, state.q)).map(n => n.id));
+
+    nodes.forEach(n => {
+      const dim = (near && !near.has(n.id)) || (hits && !hits.has(n.id));
+      n.g.classList.toggle("dim", !!dim);
+      n.g.classList.toggle("sel", n.id === state.selected);
+      n.g.classList.toggle("hot", n.id === focus);
+    });
+    edges.forEach(e => {
+      const incident = !!focus && (e.a.id === focus || e.b.id === focus);
+      const faded = (!!focus && !incident) || (hits && !(hits.has(e.a.id) && hits.has(e.b.id)));
+      e.g.classList.toggle("active", incident);
+      e.g.classList.toggle("dim", !!faded);
+    });
+  }
+
+  // ── pan / zoom ───────────────────────────────────────────────────────
+  function rect() {
+    const r = svg.getBoundingClientRect();
+    return { w: r.width > 0 ? r.width : 800, h: r.height > 0 ? r.height : 560 };
+  }
+  function applyView() {
+    if (view) svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+  }
+  function fit() {
+    if (!nodes.length) { view = { x: -400, y: -280, w: 800, h: 560 }; fitW = 800; applyView(); return; }
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    nodes.forEach(n => {
+      minX = Math.min(minX, n.x - n.r); maxX = Math.max(maxX, n.x + n.r);
+      minY = Math.min(minY, n.y - n.r); maxY = Math.max(maxY, n.y + n.r + 42);
+    });
+    const b = { x: minX - 50, y: minY - 40, w: maxX - minX + 100, h: maxY - minY + 70 };
+    bounds = b;
+    const r = rect();
+    const s = Math.max(Math.max(b.w, 420) / r.w, b.h / r.h);
+    const w = s * r.w, h = s * r.h;
+    view = { x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - h / 2, w, h };
+    fitW = w;
+    touched = false;
+    applyView();
+  }
+  function zoom(factor, px, py) {
+    if (!view) return;
+    const r = rect();
+    const nw = Math.min(fitW * 5, Math.max(fitW * 0.1, view.w * factor));
+    const f = nw / view.w, nh = view.h * f;
+    const fx = (px == null ? r.w / 2 : px) / r.w, fy = (py == null ? r.h / 2 : py) / r.h;
+    view.x += (view.w - nw) * fx;
+    view.y += (view.h - nh) * fy;
+    view.w = nw; view.h = nh;
+    touched = true;
+    applyView();
+  }
+  function focusNode(n) {
+    if (!n || !view) return;
+    view.x = n.x - view.w / 2; view.y = n.y - view.h / 2;
+    touched = true;
+    applyView();
+  }
+
+  function wireInteractions() {
+    const pts = new Map();
+
+    svg.addEventListener("pointerdown", e => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const nodeEl = e.target.closest(".web-node");
+      pts.set(e.pointerId, {
+        x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false,
+        node: nodeEl ? byId.get(nodeEl.getAttribute("data-id")) || null : null,
+      });
+    });
+
+    svg.addEventListener("pointermove", e => {
+      const p = pts.get(e.pointerId);
+      if (!p || !view) return;
+      const r = svg.getBoundingClientRect();
+      if (pts.size === 1) {
+        if (!p.moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 5) return;
+        if (!p.moved) {
+          p.moved = true;
+          try { svg.setPointerCapture(e.pointerId); } catch (_) {}
+          if (p.node) p.node.pinned = true; else svg.classList.add("panning");
+        }
+        const dx = e.clientX - p.x, dy = e.clientY - p.y;
+        p.x = e.clientX; p.y = e.clientY;
+        const sx = view.w / r.width, sy = view.h / r.height;
+        if (p.node) {
+          p.node.x += dx * sx; p.node.y += dy * sy;
+          p.node.vx = p.node.vy = 0;
+          reheat(10);
+          place();
+        } else {
+          view.x -= dx * sx; view.y -= dy * sy;
+          touched = true;
+          applyView();
+        }
+      } else if (pts.size === 2) {
+        const other = [...pts.entries()].find(([id]) => id !== e.pointerId)[1];
+        const oldD = Math.hypot(p.x - other.x, p.y - other.y);
+        p.x = e.clientX; p.y = e.clientY;
+        p.moved = true;
+        const newD = Math.hypot(p.x - other.x, p.y - other.y);
+        if (oldD > 0 && newD > 0) zoom(oldD / newD, (p.x + other.x) / 2 - r.left, (p.y + other.y) / 2 - r.top);
+      }
+    });
+
+    const end = e => {
+      const p = pts.get(e.pointerId);
+      pts.delete(e.pointerId);
+      if (!pts.size) svg.classList.remove("panning");
+      if (!p) return;
+      if (p.node) { p.node.pinned = false; if (p.moved) savePositions(); }
+      if (!p.moved && e.type === "pointerup") {
+        if (p.node) select(state.selected === p.node.id ? null : p.node.id);
+        else if (state.selected) select(null);
+      }
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
+
+    svg.addEventListener("wheel", e => {
+      e.preventDefault();
+      const r = svg.getBoundingClientRect();
+      zoom(Math.exp(e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+
+    svg.addEventListener("dblclick", e => {
+      const el = e.target.closest(".web-node");
+      const n = el && byId.get(el.getAttribute("data-id"));
+      if (n && !n.mini) window.location.href = `character.html?id=${encodeURIComponent(n.id)}`;
+    });
+
+    svg.addEventListener("mouseover", e => {
+      const el = e.target.closest(".web-node");
+      const id = el ? el.getAttribute("data-id") : null;
+      if (id !== state.hover) { state.hover = id; applyHighlight(); }
+    });
+    svg.addEventListener("mouseleave", () => {
+      if (state.hover) { state.hover = null; applyHighlight(); }
+    });
+
+    root.querySelectorAll(".web-zoom button").forEach(btn => btn.addEventListener("click", () => {
+      const z = btn.dataset.z;
+      if (z === "in") zoom(1 / 1.3); else if (z === "out") zoom(1.3); else fit();
+    }));
+
+    window.addEventListener("resize", () => {
+      if (!view) return;
+      if (!touched) fit(); else { const r = rect(); view.h = view.w * r.h / r.w; applyView(); }
+    });
+  }
+
+  // ── panel ────────────────────────────────────────────────────────────
+  function select(id) {
+    state.selected = id;
+    applyHighlight();
+    renderPanel();
+  }
+
+  function renderPanel() {
+    const sel = state.selected && byId.get(state.selected);
+    if (sel) {
+      const inc = edges.filter(e => e.a === sel || e.b === sel);
+      const rows = inc.map(e => {
+        const other = e.a === sel ? e.b : e.a;
+        return `<button type="button" class="web-link-row" data-id="${escHtml(other.id)}">
+          <span class="web-swatch" style="background:${e.cat.color}"></span>
+          <span>${escHtml(other.name)}</span>
+          <span class="web-link-type">${escHtml(e.label || "—")}</span>
+        </button>`;
+      }).join("");
+      const open = sel.mini
+        ? `<button type="button" class="web-open" data-mini="${escHtml(sel.id)}">View mini profile</button>`
+        : `<a class="web-open" href="character.html?id=${encodeURIComponent(sel.id)}">Open profile →</a>`;
+      panel.innerHTML = `
+        <button type="button" class="web-back" id="web-back">← Back to overview</button>
+        <h2>${escHtml(sel.name)}</h2>
+        <div class="web-sub">${escHtml(sel.fandom)}${sel.mini ? " · mini profile" : ""}</div>
+        <h3>Connections (${inc.length})</h3>
+        <div class="web-links">${rows || `<span class="web-stat">No visible connections with the current filters.</span>`}</div>
+        ${open}`;
+      return;
+    }
+
+    const legend = CATS.map(c => `
+      <label>
+        <input type="checkbox" data-cat="${c.key}" ${state.cats.has(c.key) ? "checked" : ""} />
+        <span class="web-swatch" style="background:${c.color}"></span>${c.label}
+        <span class="web-count">${state.catCounts[c.key] || 0}</span>
+      </label>`).join("");
+    const iso = state.isolated
+      ? `<div class="web-stat">${state.isolated} character${state.isolated === 1 ? " has" : "s have"} no relationships yet${state.hideIsolated ? " (hidden)" : ""}.</div>` : "";
+    panel.innerHTML = `
+      <h2>Relationship web</h2>
+      <div class="web-stat">${nodes.length} character${nodes.length === 1 ? "" : "s"} · ${edges.length} connection${edges.length === 1 ? "" : "s"}</div>
+      ${iso}
+      <h3>Connection types</h3>
+      <div class="web-legend">${legend}</div>
+      <div class="web-stat" style="font-size:.72rem;color:var(--ink-light)">Colours are guessed from the relationship type text (e.g. “sister”, “rival”, “best friend”). The ring colour shows the fandom.</div>`;
+  }
+
+  panel.addEventListener("click", e => {
+    if (e.target.closest("#web-back")) { select(null); return; }
+    const row = e.target.closest(".web-link-row");
+    if (row) { const n = byId.get(row.getAttribute("data-id")); select(row.getAttribute("data-id")); focusNode(n); return; }
+    const mini = e.target.closest("[data-mini]");
+    if (mini && typeof openMiniProfile === "function") {
+      const c = getCharacters().find(x => x.id === mini.getAttribute("data-mini"));
+      if (c) openMiniProfile(c.id, c.name, null);
+    }
+  });
+  panel.addEventListener("change", e => {
+    const cb = e.target.closest("input[data-cat]");
+    if (!cb) return;
+    if (cb.checked) state.cats.add(cb.dataset.cat); else state.cats.delete(cb.dataset.cat);
+    rebuild();
+  });
+
+  // ── controls ─────────────────────────────────────────────────────────
+  function fillFandomSelect() {
+    const sel = document.getElementById("web-fandom");
+    const list = [...new Set(getCharacters().filter(c => !c.mini).map(fandomOf))].sort((a, b) => a.localeCompare(b));
+    if (state.fandom && !list.includes(state.fandom)) state.fandom = "";
+    sel.innerHTML = `<option value="">All fandoms</option>` + list.map(f => `<option value="${escHtml(f)}">${escHtml(f)}</option>`).join("");
+    sel.value = state.fandom;
+  }
+
+  document.getElementById("web-fandom").addEventListener("change", e => { state.fandom = e.target.value; rebuild(); });
+  document.getElementById("web-hide-iso").addEventListener("change", e => { state.hideIsolated = e.target.checked; rebuild(); });
+  document.getElementById("web-minis").addEventListener("change", e => { state.showMinis = e.target.checked; rebuild(); });
+  document.getElementById("web-relayout").addEventListener("click", () => { posCache.clear(); rebuild(); });
+  const search = document.getElementById("web-search");
+  search.addEventListener("input", () => { state.q = search.value.trim().toLowerCase(); applyHighlight(); });
+  search.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !state.q) return;
+    const hit = nodes.find(n => searchMatch(n.c, state.q));
+    if (hit) { select(hit.id); focusNode(hit); }
+  });
+
+  // ── build everything ─────────────────────────────────────────────────
+  function rebuild() {
+    if (raf) { cancelAnimationFrame(raf); raf = null; }
+    temp = 0;
+    buildGraph();
+    fillFandomSelect();
+
+    if (!nodes.length) {
+      svg.innerHTML = "";
+      emptyEl.style.display = "flex";
+      emptyEl.textContent = !state.totalChars
+        ? "No characters yet — add some on the homepage."
+        : !state.totalPairs
+          ? "No relationships yet. Add some in a character's “Relationships” tab and they will appear here."
+          : "Nothing matches the current filters.";
+      view = null;
+      fit();
+      renderPanel();
+      return;
+    }
+    emptyEl.style.display = "none";
+
+    prerun();
+    nodes.forEach(n => { n.fresh = false; });
+    savePositions();
+    draw();
+    place();
+    if (!touched || !view) fit(); else applyView();
+    applyHighlight();
+    renderPanel();
+  }
+
+  wireInteractions();
+
+  document.addEventListener("DOMContentLoaded", async () => {
+    rebuild();
+    if (typeof isConnected === "function" && isConnected()) {
+      await loadFromGist();
+      rebuild();
+    } else if (typeof setStatus === "function") {
+      setStatus("off");
+    }
+  });
+})();
+
+// ══════════════════════════════════════════════════════════════════════
+// FANDOM PAGE  (fandom.html?f=<fandom>[&g=<subgroup>])
+//   • subgroups ("AU 1", "AU 2"…) that bundle characters of one fandom
+//   • stats, relationship net, merged family tree and shared gallery for
+//     the whole fandom or for one subgroup
+// Relies on script.js: getCharacters, saveCharacters, loadFromGist, isConnected, setStatus,
+// escHtml, renderCharCard, renderMasonry, buildEffectiveTree, treeReach, layoutFamilyTree,
+// wrapTreeLabel, T, searchMatch, openPersonById, openMiniProfile.
+//
+// Data: a subgroup is stored on each member as   character.subgroups = { "<fandom>": ["AU 1", …] }
+// (keyed by fandom, so changing a character's fandom never drags stale groups along).
+// Nothing else in the data format changes, so GitHub sync and backups just work.
+// ══════════════════════════════════════════════════════════════════════
+
+(function () {
+  "use strict";
+  const main = document.getElementById("fandom-main");
+  if (!main) return;
+
+  const NS = "http://www.w3.org/2000/svg";
+  const $ = (s, r) => (r || document).querySelector(s);
+  const clean = s => String(s == null ? "" : s).trim();
+  const norm = s => clean(s).toLowerCase();
+  const fandomOf = c => clean(c.fandom) || "Uncategorized";
+  const byName = (a, b) => (a.name || "").localeCompare(b.name || "");
+  const fmt = n => n.toLocaleString();
+  const titleCase = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const svgEl = (tag, attrs) => {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) Object.keys(attrs).forEach(k => e.setAttribute(k, attrs[k]));
+    return e;
+  };
+
+  // ── state ────────────────────────────────────────────────────────────
+  const qs = new URLSearchParams(location.search);
+  const FANDOM = clean(qs.get("f"));
+  let scope = clean(qs.get("g"));
+  let tab = "characters";
+  let all = [], members = [], inScope = [], scopeIds = new Set();
+  const done = {};                                  // tab -> already drawn for the current data/scope
+  const activePZ = {};                              // tab -> PanZoom (for the resize handler)
+
+  // ── subgroups (stored on the characters) ─────────────────────────────
+  function subsOf(c) {
+    const m = c && c.subgroups;
+    const a = m && typeof m === "object" && !Array.isArray(m) ? m[fandomOf(c)] : null;
+    return Array.isArray(a) ? a.filter(s => typeof s === "string" && s.trim()) : [];
+  }
+  function setSubs(c, list) {
+    if (!c.subgroups || typeof c.subgroups !== "object" || Array.isArray(c.subgroups)) c.subgroups = {};
+    const f = fandomOf(c);
+    if (list.length) c.subgroups[f] = list; else delete c.subgroups[f];
+    if (!Object.keys(c.subgroups).length) delete c.subgroups;
+  }
+  function groups() {
+    const m = new Map();
+    members.forEach(c => subsOf(c).forEach(n => {
+      if (!m.has(n)) m.set(n, []);
+      m.get(n).push(c);
+    }));
+    return [...m.entries()].map(([name, chars]) => ({ name, chars })).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  }
+
+  function load() {
+    all = getCharacters();
+    members = all.filter(c => !c.mini && fandomOf(c) === FANDOM).sort(byName);
+    if (scope && !groups().some(g => g.name === scope)) scope = "";
+    inScope = scope ? members.filter(c => subsOf(c).includes(scope)) : members;
+    scopeIds = new Set(inScope.map(c => c.id));
+  }
+
+  function setUrl() {
+    try {
+      const u = new URL(location.href);
+      if (scope) u.searchParams.set("g", scope); else u.searchParams.delete("g");
+      history.replaceState(null, "", u.pathname + u.search + u.hash);
+    } catch (_) {}
+  }
+
+  const scopeLabel = () => scope ? `“${scope}”` : `the ${FANDOM} fandom`;
+  const avatarOf = c => c.titleImage || c.refImage || "";
+  const charLink = c => c.mini
+    ? `<a href="#" data-person-id="${escHtml(c.id)}">${escHtml(c.name || "Unnamed")}</a>`
+    : `<a href="character.html?id=${encodeURIComponent(c.id)}">${escHtml(c.name || "Unnamed")}</a>`;
+
+  // ══════════════════════════════════════════════════════════════════════
+  // HEADER + SCOPE BAR
+  // ══════════════════════════════════════════════════════════════════════
+  function renderHeader() {
+    const g = groups();
+    $("#fandom-title").textContent = FANDOM || "Fandom";
+    document.title = `${FANDOM || "Fandom"} — June's Character Storage`;
+    $("#fandom-sub").textContent = members.length
+      ? `${plural(members.length, "character")}${g.length ? ` · ${plural(g.length, "subgroup")}` : ""}. Mini profiles aren’t counted, but they appear in the relationship net and family tree.`
+      : "";
+  }
+
+  function renderScopeBar() {
+    const bar = $("#scope-bar");
+    if (!members.length) { bar.innerHTML = ""; return; }
+    const g = groups();
+    const chips = [
+      `<button type="button" class="scope-chip${scope ? "" : " active"}" data-g="">Whole fandom <span class="scope-chip-n">${members.length}</span></button>`,
+      ...g.map(x => `<button type="button" class="scope-chip${scope === x.name ? " active" : ""}" data-g="${escHtml(x.name)}">${escHtml(x.name)} <span class="scope-chip-n">${x.chars.length}</span></button>`),
+      `<button type="button" class="scope-chip scope-chip--add" data-new>＋ New subgroup</button>`,
+    ].join("");
+    const note = scope
+      ? `<div class="scope-note"><span>Showing only the ${plural(inScope.length, "character")} in “${escHtml(scope)}”.</span>
+           <button type="button" class="scope-link" data-edit>Edit subgroup</button></div>`
+      : (g.length ? "" : `<div class="scope-note"><span>Subgroups bundle characters inside this fandom — for example one per AU — and every tab can then show just that bundle.</span></div>`);
+    bar.innerHTML = `<div class="scope-chips">${chips}</div>${note}`;
+  }
+
+  $("#scope-bar").addEventListener("click", e => {
+    const chip = e.target.closest("[data-g]");
+    if (chip) { setScope(chip.getAttribute("data-g")); return; }
+    if (e.target.closest("[data-new]")) openGroupEditor(null);
+    else if (e.target.closest("[data-edit]")) openGroupEditor(scope);
+  });
+
+  function setScope(name) {
+    scope = clean(name);
+    setUrl();
+    renderAll();
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // SUBGROUP EDITOR
+  // ══════════════════════════════════════════════════════════════════════
+  let sg = null;      // { orig, checked:Set }
+
+  function sgRows() {
+    const q = norm($("#sg-filter").value);
+    const list = $("#sg-list");
+    const rows = members.filter(c => !q || norm(c.name).includes(q));
+    list.innerHTML = rows.length ? rows.map(c => {
+      const img = avatarOf(c);
+      const others = subsOf(c).filter(s => s !== sg.orig);
+      return `<label class="sg-row">
+        <input type="checkbox" data-id="${escHtml(c.id)}" ${sg.checked.has(c.id) ? "checked" : ""} />
+        ${img ? `<img class="sg-av" src="${escHtml(img)}" alt="" />` : `<span class="sg-av sg-av-ph">${escHtml((c.name || "?")[0].toUpperCase())}</span>`}
+        <span>${escHtml(c.name || "Unnamed")}</span>
+        ${others.length ? `<span class="sg-other">${escHtml(others.join(", "))}</span>` : ""}
+      </label>`;
+    }).join("") : `<p class="fandom-empty" style="padding:.8rem">No characters match.</p>`;
+    $("#sg-count").textContent = `${plural(sg.checked.size, "character")} selected`;
+  }
+
+  function openGroupEditor(name) {
+    sg = { orig: name || null, checked: new Set(name ? members.filter(c => subsOf(c).includes(name)).map(c => c.id) : []) };
+    $("#sg-title").textContent = name ? "Edit subgroup" : "New subgroup";
+    $("#sg-name").value = name || "";
+    $("#sg-filter").value = "";
+    $("#sg-err").textContent = "";
+    $("#sg-delete").style.display = name ? "" : "none";
+    sgRows();
+    $("#sg-overlay").classList.add("open");
+    document.body.style.overflow = "hidden";
+    $("#sg-name").focus();
+  }
+
+  function closeGroupEditor() {
+    $("#sg-overlay").classList.remove("open");
+    document.body.style.overflow = "";
+    sg = null;
+  }
+
+  async function saveGroup(e) {
+    e.preventDefault();
+    if (!sg) return;
+    const err = t => { $("#sg-err").textContent = t; };
+    const name = clean($("#sg-name").value).replace(/\s+/g, " ");
+    if (!name) return err("Give the subgroup a name.");
+    if (groups().some(g => norm(g.name) === norm(name) && g.name !== sg.orig)) return err(`There is already a subgroup called “${name}” in this fandom.`);
+    if (!sg.checked.size) return err("Pick at least one character. A subgroup with nobody in it can’t be kept — it only exists through its members.");
+
+    const chars = getCharacters();
+    let changed = false;
+    chars.forEach(c => {
+      if (c.mini || fandomOf(c) !== FANDOM) return;
+      const before = subsOf(c);
+      let next = before.filter(s => s !== sg.orig && s !== name);
+      if (sg.checked.has(c.id)) next.push(name);
+      if (JSON.stringify(before.slice().sort()) !== JSON.stringify(next.slice().sort())) { setSubs(c, next); changed = true; }
+    });
+    const target = name;
+    closeGroupEditor();
+    if (changed) await saveCharacters(chars);
+    scope = target;
+    setUrl();
+    renderAll();
+  }
+
+  async function deleteGroup() {
+    if (!sg || !sg.orig) return;
+    if (!confirm(`Delete the subgroup “${sg.orig}”? The characters in it are not deleted — they just leave the subgroup.`)) return;
+    const chars = getCharacters();
+    chars.forEach(c => {
+      if (c.mini || fandomOf(c) !== FANDOM) return;
+      const before = subsOf(c);
+      if (before.includes(sg.orig)) setSubs(c, before.filter(s => s !== sg.orig));
+    });
+    closeGroupEditor();
+    await saveCharacters(chars);
+    scope = "";
+    setUrl();
+    renderAll();
+  }
+
+  $("#sg-close").addEventListener("click", closeGroupEditor);
+  $("#sg-cancel").addEventListener("click", closeGroupEditor);
+  $("#sg-overlay").addEventListener("click", e => { if (e.target.id === "sg-overlay") closeGroupEditor(); });
+  $("#sg-form").addEventListener("submit", saveGroup);
+  $("#sg-delete").addEventListener("click", deleteGroup);
+  $("#sg-filter").addEventListener("input", () => sg && sgRows());
+  $("#sg-list").addEventListener("change", e => {
+    const cb = e.target.closest("input[data-id]");
+    if (!cb || !sg) return;
+    if (cb.checked) sg.checked.add(cb.dataset.id); else sg.checked.delete(cb.dataset.id);
+    $("#sg-count").textContent = `${plural(sg.checked.size, "character")} selected`;
+  });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && sg) closeGroupEditor(); });
+
+  // ══════════════════════════════════════════════════════════════════════
+  // CHARACTERS TAB
+  // ══════════════════════════════════════════════════════════════════════
+  function emptyMsg() {
+    if (!members.length) return `<p class="fandom-empty">There are no characters in “${escHtml(FANDOM)}”. <a href="index.html">Back to all characters</a></p>`;
+    return `<p class="fandom-empty">Nobody in ${escHtml(scopeLabel())} yet. <button type="button" class="scope-link" data-edit-inline>Add characters</button></p>`;
+  }
+
+  function renderCharacters() {
+    const p = $("#fp-characters");
+    if (!inScope.length) { p.innerHTML = emptyMsg(); return; }
+    p.innerHTML = `<div class="fandom-cards">${inScope.map(c => {
+      const tags = subsOf(c);
+      return `<div class="fandom-card">${renderCharCard(c)}${tags.length ? `<div class="fandom-tags">${
+        tags.map(t => `<button type="button" class="fandom-tag" data-g="${escHtml(t)}" title="Show only ${escHtml(t)}">${escHtml(t)}</button>`).join("")}</div>` : ""}</div>`;
+    }).join("")}</div>`;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // STATS TAB   (same rules as stats.html, but for the characters in scope)
+  // ══════════════════════════════════════════════════════════════════════
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const MONTHS_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const words = s => (clean(s).match(/\S+/g) || []).length;
+
+  function groupBy(chars, keysFn) {
+    const map = new Map();
+    chars.forEach(c => {
+      const seen = new Set();
+      [].concat(keysFn(c)).forEach(v => {
+        const label = clean(v);
+        if (!label) return;
+        const key = label.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        if (!map.has(key)) map.set(key, { label, count: 0, chars: [] });
+        const e = map.get(key);
+        e.count++; e.chars.push(c);
+      });
+    });
+    return [...map.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }
+  function groupWithNone(chars, keysFn) {
+    const rows = groupBy(chars, keysFn);
+    const none = chars.filter(c => ![].concat(keysFn(c)).some(v => clean(v)));
+    if (none.length) rows.unshift({ label: "None", count: none.length, chars: none, soft: true });
+    return rows;
+  }
+  function ageOf(c) { const m = clean(c.age).match(/\d+/); return m ? parseInt(m[0], 10) : null; }
+  const AGE_BUCKETS = [
+    { label: "Under 10", test: a => a <= 10 }, { label: "11–13", test: a => a >= 11 && a <= 13 },
+    { label: "14–18", test: a => a >= 14 && a <= 18 }, { label: "19–24", test: a => a >= 19 && a <= 24 },
+    { label: "25–30", test: a => a >= 25 && a <= 30 }, { label: "31–39", test: a => a >= 31 && a <= 39 },
+    { label: "40–49", test: a => a >= 40 && a <= 49 }, { label: "50+", test: a => a >= 50 },
+  ];
+  function monthOf(c) {
+    const b = clean(c.birthday).toLowerCase();
+    if (!b) return -1;
+    const named = MONTHS.findIndex(m => new RegExp("\\b" + m.toLowerCase()).test(b));
+    if (named >= 0) return named;
+    let m = b.match(/^(\d{4})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{1,2})/);
+    if (m) { const mo = +m[2]; return mo >= 1 && mo <= 12 ? mo - 1 : -1; }
+    m = b.match(/^(\d{1,2})\s*[\/.\-]\s*(\d{1,2})(?:\s*[\/.\-]\s*\d{2,4})?/);
+    if (m) {
+      const day = +m[1], mo = +m[2];
+      if (mo >= 1 && mo <= 12) return mo - 1;
+      if (day >= 1 && day <= 12) return day - 1;
+    }
+    return -1;
+  }
+  const normPronouns = p => clean(p).toLowerCase().replace(/\s*[\/,]\s*/g, "/").replace(/\s+/g, " ");
+  const splitHeritage = h => clean(h).split(/[,\/&;\-–—]| and /i).map(clean).filter(Boolean).map(titleCase);
+  function splitOccupation(o) {
+    let s = clean(o), prev;
+    do { prev = s; s = s.replace(/[\(\[\{][^\(\)\[\]\{\}]*[\)\]\}]/g, " "); } while (s !== prev);
+    s = s.replace(/[\(\[\{].*$/, " ");
+    s = s.split(",")[0];
+    return s.split(/[\/&]/).map(clean).filter(Boolean).map(titleCase);
+  }
+  function shareColor(share) {
+    const t = Math.min(1, Math.max(0, share) / 0.5);
+    return `hsl(${205 + 130 * t}, ${30 + 15 * t}%, ${76 - 40 * t}%)`;
+  }
+
+  let tips = [];
+  const addTip = (title, chars) => { tips.push({ title, chars }); return tips.length - 1; };
+  const tipEl = document.createElement("div");
+  tipEl.id = "stat-tip";
+  document.body.appendChild(tipEl);
+  let tipCur = null;
+  const hideTip = () => { tipEl.style.display = "none"; tipCur = null; };
+  function placeTip(x, y) {
+    const pad = 14, r = tipEl.getBoundingClientRect();
+    let left = x + pad, top = y + pad;
+    if (left + r.width > window.innerWidth - 8) left = x - r.width - pad;
+    if (top + r.height > window.innerHeight - 8) top = window.innerHeight - r.height - 8;
+    tipEl.style.left = Math.max(8, left) + "px";
+    tipEl.style.top = Math.max(8, top) + "px";
+  }
+  function showTip(el, x, y) {
+    if (el !== tipCur) {
+      const t = tips[+el.dataset.tip];
+      if (!t) { hideTip(); return; }
+      const names = t.chars.map(c => c.name || "Unnamed").sort((a, b) => a.localeCompare(b));
+      const MAX = 40;
+      tipEl.innerHTML = `<div class="tip-title">${escHtml(t.title)} <span>${names.length}</span></div>` +
+        `<div class="tip-list ${names.length > 12 ? "cols" : ""}">` +
+        names.slice(0, MAX).map(n => `<div>${escHtml(n)}</div>`).join("") +
+        (names.length > MAX ? `<div class="tip-more">+ ${names.length - MAX} more</div>` : "") + `</div>`;
+      tipEl.style.display = "block";
+      tipCur = el;
+    }
+    placeTip(x, y);
+  }
+  const statsPanel = $("#fp-stats");
+  statsPanel.addEventListener("mousemove", e => { const el = e.target.closest("[data-tip]"); el ? showTip(el, e.clientX, e.clientY) : hideTip(); });
+  statsPanel.addEventListener("mouseleave", hideTip);
+  statsPanel.addEventListener("click", e => {
+    const more = e.target.closest(".more-btn");
+    if (more) {
+      const open = more.previousElementSibling.classList.toggle("expanded");
+      more.textContent = open ? "Show less" : `+ ${more.dataset.more} more`;
+      return;
+    }
+    if (window.matchMedia("(hover: none)").matches) { const el = e.target.closest("[data-tip]"); el ? showTip(el, e.clientX, e.clientY) : hideTip(); }
+  });
+  window.addEventListener("scroll", hideTip, { passive: true });
+
+  function barChart(rows, limit) {
+    if (!rows.length) return `<p class="stat-empty">Nothing filled in yet.</p>`;
+    limit = limit || 10;
+    const total = rows.reduce((s, r) => s + r.count, 0) || 1;
+    const max = Math.max(...rows.map(r => r.count), 1);
+    const html = rows.map((r, i) => {
+      const share = r.count / total;
+      const pct = r.count === 0 ? "0%" : share * 100 < 1 ? "<1%" : Math.round(share * 100) + "%";
+      const color = r.soft ? "#b9b3aa" : shareColor(share);
+      return `<div class="bar-row${i >= limit ? " bar-extra" : ""}" data-tip="${addTip(r.label, r.chars)}">
+        <span class="bar-label">${escHtml(r.label)}</span>
+        <span class="bar-track"><span class="bar-fill" style="width:${(r.count / max) * 100}%;background:${color} !important"></span></span>
+        <span class="bar-val">${r.count}<span class="bar-pct">${pct}</span></span></div>`;
+    }).join("");
+    const hidden = rows.length - limit;
+    return `<div class="bar-chart">${html}</div>${hidden > 0 ? `<button type="button" class="more-btn" data-more="${hidden}">+ ${hidden} more</button>` : ""}`;
+  }
+  const card = (title, note, body) =>
+    `<section class="stat-card"><h2>${escHtml(title)}</h2>${note ? `<p class="stat-card-note">${escHtml(note)}</p>` : ""}${body}</section>`;
+  function leaderboard(chars, valueFn, unit) {
+    const rows = chars.map(c => ({ c, v: valueFn(c) })).filter(r => r.v > 0).sort((a, b) => b.v - a.v).slice(0, 5);
+    if (!rows.length) return `<p class="stat-empty">Nothing here yet.</p>`;
+    return rows.map((r, i) => `<div class="lb-row"><span class="lb-rank">${i + 1}</span>
+      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="lb-name" href="character.html?id=${encodeURIComponent(r.c.id)}">${escHtml(r.c.name || "Unnamed")}</a></span>
+      <span class="lb-val">${fmt(r.v)} ${unit}</span></div>`).join("");
+  }
+
+  function renderStats() {
+    tips = []; hideTip();
+    const p = statsPanel, chars = inScope;
+    if (!chars.length) { p.innerHTML = emptyMsg(); return; }
+
+    const galleryTotal = chars.reduce((s, c) => s + (c.gallery || []).length, 0);
+    const otherTotal = chars.reduce((s, c) => s + (c.otherArt || []).length, 0);
+    const storyTotal = chars.reduce((s, c) => s + (c.stories || []).length, 0);
+    const backstoryWords = c => words(c.background) + words(c.history);
+    const wordTotal = chars.reduce((s, c) => s + backstoryWords(c), 0);
+    const ages = chars.map(ageOf).filter(a => a !== null);
+    const avgAge = ages.length ? Math.round(ages.reduce((s, a) => s + a, 0) / ages.length) : null;
+    const g = groups();
+    const relCount = (() => {
+      const seen = new Set();
+      chars.forEach(c => (c.relationships || []).forEach(r => { if (r.charId && r.charId !== c.id) seen.add([c.id, r.charId].sort().join("|")); }));
+      return seen.size;
+    })();
+
+    const tiles = [
+      [chars.length, "Characters"],
+      ...(!scope && g.length ? [[g.length, "Subgroups"]] : []),
+      [relCount, "Relationships"],
+      [galleryTotal, "Gallery images"], [otherTotal, "Art by others"], [storyTotal, "Stories"],
+      [wordTotal, "Backstory words"], [avgAge ?? "—", "Average age"],
+    ].map(([n, l]) => `<div class="stat-tile"><div class="stat-tile-num">${typeof n === "number" ? fmt(n) : n}</div><div class="stat-tile-label">${l}</div></div>`).join("");
+
+    const legend = `<div class="share-legend"><span>Bar colour = share of the chart</span>
+      <span class="share-legend-bar" style="background:linear-gradient(to right,${shareColor(0)},${shareColor(0.25)},${shareColor(0.5)})"></span>
+      <span>0% → 50%+</span><span class="share-legend-hint">Hover (or tap) a bar to see who is in it</span></div>`;
+
+    const cards = [];
+    if (!scope && g.length) {
+      const rows = g.map(x => ({ label: x.name, count: x.chars.length, chars: x.chars }));
+      const none = members.filter(c => !subsOf(c).length);
+      if (none.length) rows.push({ label: "Not in a subgroup", count: none.length, chars: none, soft: true });
+      cards.push(card("Characters per subgroup", "A character can be in several subgroups, so the bars can add up to more than the fandom.", barChart(rows, 12)));
+    }
+    const ageRows = AGE_BUCKETS.map(b => ({ label: b.label, chars: chars.filter(c => { const a = ageOf(c); return a !== null && b.test(a); }) })).map(r => ({ ...r, count: r.chars.length }));
+    const unknownAge = chars.filter(c => ageOf(c) === null);
+    if (unknownAge.length) ageRows.push({ label: "Unknown / ageless", count: unknownAge.length, chars: unknownAge, soft: true });
+    cards.push(card("Age ranges", "The first number in the Age field is used.", barChart(ageRows, 10)));
+    cards.push(card("Pronouns", "", barChart(groupWithNone(chars, c => normPronouns(c.pronouns)), 10)));
+    cards.push(card("Heritage", "Split on commas, slashes, hyphens, “&” and “and”.", barChart(groupWithNone(chars, c => splitHeritage(c.heritage)), 10)));
+    cards.push(card("Occupations", "Brackets and anything after a comma are ignored; “/” and “&” count as separate jobs.", barChart(groupWithNone(chars, c => splitOccupation(c.occupation)), 10)));
+
+    const monthChars = Array.from({ length: 12 }, () => []);
+    chars.forEach(c => { const m = monthOf(c); if (m >= 0) monthChars[m].push(c); });
+    const mMax = Math.max(...monthChars.map(a => a.length), 1);
+    const monthTotal = monthChars.reduce((s, a) => s + a.length, 0) || 1;
+    cards.push(card("Birthdays by month", "Month names or DD/MM/YYYY both work.",
+      monthChars.some(a => a.length) ? `<div class="col-chart">${monthChars.map((list, i) => {
+        const n = list.length;
+        return `<div class="col-item" ${n ? `data-tip="${addTip(MONTHS_FULL[i], list)}"` : ""}><span class="col-val">${n || ""}</span>
+          <div class="col-bar ${n ? "" : "empty"}" style="height:${n ? (n / mMax) * 100 : 3}%;${n ? `background:${shareColor(n / monthTotal)}` : ""}"></div>
+          <span class="col-label">${MONTHS[i]}</span></div>`;
+      }).join("")}</div>` : `<p class="stat-empty">Nothing filled in yet.</p>`));
+
+    cards.push(card("Biggest galleries", "Most images in own gallery", leaderboard(chars, c => (c.gallery || []).length, "images")));
+    cards.push(card("Most art by others", "Most fanart / gifts / commissions", leaderboard(chars, c => (c.otherArt || []).length, "pieces")));
+    cards.push(card("Longest backstories", "Background + history, by word count", leaderboard(chars, backstoryWords, "words")));
+    cards.push(card("Most written about", "Total words across all stories", leaderboard(chars, c => (c.stories || []).reduce((s, st) => s + words(st.body), 0), "words")));
+    cards.push(card("Most social", "Most relationships listed", leaderboard(chars, c => (c.relationships || []).length, "relationships")));
+
+    p.innerHTML = `${legend}<div class="stat-tiles">${tiles}</div><div class="stat-grid">${cards.join("")}</div>`;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // PAN / ZOOM  (shared by the relationship net and the family tree)
+  // o: getBounds() -> {x,y,w,h}|null · ctrlWheel · find(e) -> item under pointer
+  //    move(item, dx, dy) / release(item, moved) for draggable items · click(item|null, e)
+  // ══════════════════════════════════════════════════════════════════════
+  function PanZoom(svg, o) {
+    const s = { view: null, fitW: 1000, touched: false };
+    const pts = new Map();
+    const rect = () => { const r = svg.getBoundingClientRect(); return { w: r.width > 0 ? r.width : 800, h: r.height > 0 ? r.height : 560, l: r.left, t: r.top }; };
+    const apply = () => { if (s.view) svg.setAttribute("viewBox", `${s.view.x} ${s.view.y} ${s.view.w} ${s.view.h}`); };
+    s.apply = apply;
+
+    s.fit = minW => {
+      const b = o.getBounds();
+      if (!b) { s.view = { x: -400, y: -280, w: 800, h: 560 }; s.fitW = 800; s.touched = false; apply(); return; }
+      const r = rect();
+      const k = Math.max(Math.max(b.w, minW || 420) / r.w, b.h / r.h);
+      const w = k * r.w, h = k * r.h;
+      s.view = { x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - h / 2, w, h };
+      s.fitW = w; s.touched = false;
+      apply();
+    };
+    s.refit = () => {
+      if (!s.view || !s.touched) s.fit();
+      else { const r = rect(); s.view.h = s.view.w * r.h / r.w; apply(); }
+    };
+    s.zoom = (f, px, py) => {
+      if (!s.view) return;
+      const r = rect(), v = s.view;
+      const nw = Math.min(s.fitW * 5, Math.max(s.fitW * 0.1, v.w * f));
+      const k = nw / v.w, nh = v.h * k;
+      v.x += (v.w - nw) * ((px == null ? r.w / 2 : px) / r.w);
+      v.y += (v.h - nh) * ((py == null ? r.h / 2 : py) / r.h);
+      v.w = nw; v.h = nh; s.touched = true; apply();
+    };
+    s.centerOn = (x, y) => { if (!s.view) return; s.view.x = x - s.view.w / 2; s.view.y = y - s.view.h / 2; s.touched = true; apply(); };
+
+    svg.addEventListener("pointerdown", e => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false, item: o.find ? o.find(e) : null });
+    });
+    svg.addEventListener("pointermove", e => {
+      const p = pts.get(e.pointerId);
+      if (!p || !s.view) return;
+      const r = svg.getBoundingClientRect();
+      if (pts.size === 1) {
+        if (!p.moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 5) return;
+        const drag = !!(p.item && o.move);
+        if (!p.moved) { p.moved = true; try { svg.setPointerCapture(e.pointerId); } catch (_) {} if (!drag) svg.classList.add("panning"); }
+        const dx = e.clientX - p.x, dy = e.clientY - p.y;
+        p.x = e.clientX; p.y = e.clientY;
+        const sx = s.view.w / r.width, sy = s.view.h / r.height;
+        if (drag) o.move(p.item, dx * sx, dy * sy);
+        else { s.view.x -= dx * sx; s.view.y -= dy * sy; s.touched = true; apply(); }
+      } else if (pts.size === 2) {
+        const other = [...pts.entries()].find(([id]) => id !== e.pointerId)[1];
+        const oldD = Math.hypot(p.x - other.x, p.y - other.y);
+        p.x = e.clientX; p.y = e.clientY; p.moved = true;
+        const newD = Math.hypot(p.x - other.x, p.y - other.y);
+        if (oldD > 0 && newD > 0) s.zoom(oldD / newD, (p.x + other.x) / 2 - r.left, (p.y + other.y) / 2 - r.top);
+      }
+    });
+    const end = e => {
+      const p = pts.get(e.pointerId);
+      pts.delete(e.pointerId);
+      if (!pts.size) svg.classList.remove("panning");
+      if (!p) return;
+      if (p.item && o.release) o.release(p.item, p.moved);
+      if (!p.moved && e.type === "pointerup" && o.click) o.click(p.item, e);
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
+    svg.addEventListener("wheel", e => {
+      if (o.ctrlWheel && !(e.ctrlKey || e.metaKey)) return;      // plain scrolling still scrolls the page
+      e.preventDefault();
+      const r = svg.getBoundingClientRect();
+      s.zoom(Math.exp(e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    return s;
+  }
+
+  window.addEventListener("resize", () => Object.values(activePZ).forEach(pz => { try { pz.refit(); } catch (_) {} }));
+
+  const zoomButtons = (wrap, pz) => wrap.querySelectorAll(".web-zoom button").forEach(btn => btn.addEventListener("click", () => {
+    const z = btn.dataset.z;
+    if (z === "in") pz.zoom(1 / 1.3); else if (z === "out") pz.zoom(1.3); else pz.fit();
+  }));
+  const zoomHtml = `<div class="web-zoom">
+      <button type="button" data-z="in" title="Zoom in" aria-label="Zoom in">+</button>
+      <button type="button" data-z="out" title="Zoom out" aria-label="Zoom out">−</button>
+      <button type="button" data-z="fit" title="Fit to view" aria-label="Fit to view">⤢</button></div>`;
+
+  // ══════════════════════════════════════════════════════════════════════
+  // RELATIONSHIP NET TAB
+  // Nodes = the characters in scope. Optionally their direct links to mini profiles and to
+  // characters outside the scope (dashed). Only links that touch someone in scope are drawn.
+  // ══════════════════════════════════════════════════════════════════════
+  const CATS = [
+    { key: "family", label: "Family", color: "#6fa07c", re: /\b(famil|parent|mother|father|mom\b|dad\b|mum\b|sibling|brother|sister|child|son\b|daughter|cousin|aunt|uncle|niece|nephew|grand|twin|guardian|adopt|step)/ },
+    { key: "romance", label: "Romantic", color: "#cf7b9d", re: /\b(love|lover|spouse|husband|wife|boyfriend|girlfriend|fianc|crush|romanc|dating|married|marri|ex\b|soulmate|couple|flirt|sweetheart|significant|(life|romantic) partner)/ },
+    { key: "rival", label: "Rivals & enemies", color: "#d08a55", re: /\b(rival|enem|nemes|foe|antagon|hate|villain|opponent|archenem|betray)/ },
+    { key: "friend", label: "Friends & allies", color: "#6c97cf", re: /\b(friend|bestie|buddy|pal\b|ally|allies|companion|colleague|teammate|mentor|student|crew|bff|sidekick|roommate|neighbo|co-?worker|boss|employ|partner)/ },
+    { key: "other", label: "Other", color: "#9a948b", re: null },
+  ];
+  const catOf = text => { const t = String(text || "").toLowerCase(); return CATS.find(c => c.re && c.re.test(t)) || CATS[CATS.length - 1]; };
+  const fandomColor = f => { let h = 0; for (let i = 0; i < f.length; i++) h = (h * 31 + f.charCodeAt(i)) >>> 0; return `hsl(${h % 360}, 42%, 56%)`; };
+
+  const W = { cats: new Set(CATS.map(c => c.key)), hideIso: true, minis: true, outside: false, q: "", selected: null, hover: null };
+  const posCache = new Map();
+
+  function renderWeb() {
+    const p = $("#fp-web");
+    if (!inScope.length) { p.innerHTML = emptyMsg(); return; }
+    p.innerHTML = `
+      <div class="web-controls">
+        <input type="search" id="fw-search" placeholder="Find a character…" autocomplete="off" />
+        <label class="web-check"><input type="checkbox" id="fw-iso" ${W.hideIso ? "checked" : ""} /> Hide characters without relationships</label>
+        <label class="web-check"><input type="checkbox" id="fw-minis" ${W.minis ? "checked" : ""} /> Mini profiles</label>
+        <label class="web-check"><input type="checkbox" id="fw-out" ${W.outside ? "checked" : ""} /> Links to characters outside ${scope ? "this subgroup" : "this fandom"}</label>
+        <button type="button" class="web-btn" id="fw-relayout" title="Throw the layout away and arrange everyone again">Re-arrange</button>
+        <span class="web-hint">Drag nodes · scroll or pinch to zoom · click for details · double-click to open</span>
+      </div>
+      <div class="web-body">
+        <div class="web-canvas-wrap fandom-canvas"><svg id="fw-svg" class="web-svg" xmlns="${NS}"></svg>${zoomHtml}<div class="web-empty" id="fw-empty"></div></div>
+        <aside class="web-panel" id="fw-panel"></aside>
+      </div>`;
+
+    const svg = $("#fw-svg"), panel = $("#fw-panel"), emptyEl = $("#fw-empty");
+    let nodes = [], edges = [], gEdges, gNodes, raf = null, temp = 0;
+    const byId = new Map();
+    const stat = { catCounts: {}, isolated: 0, pairs: 0 };
+
+    function build() {
+      const byAll = new Map(all.map(c => [c.id, c]));
+      const visible = id => {
+        if (scopeIds.has(id)) return true;
+        const c = byAll.get(id);
+        return !!c && (c.mini ? W.minis : W.outside);
+      };
+      const pairs = new Map();
+      all.forEach(c => (c.relationships || []).forEach(r => {
+        if (!r.charId || r.charId === c.id || !byAll.has(r.charId)) return;
+        if (!scopeIds.has(c.id) && !scopeIds.has(r.charId)) return;
+        if (!visible(c.id) || !visible(r.charId)) return;
+        const [a, b] = [c.id, r.charId].sort(), key = a + "|" + b;
+        if (!pairs.has(key)) pairs.set(key, { a, b, items: [] });
+        pairs.get(key).items.push({ from: c.id, type: clean(r.type) });
+      }));
+      pairs.forEach(pr => { pr.cat = catOf(pr.items.map(i => i.type).join(" ")); });
+      stat.catCounts = {}; CATS.forEach(c => { stat.catCounts[c.key] = 0; });
+      pairs.forEach(pr => { stat.catCounts[pr.cat.key]++; });
+      stat.pairs = pairs.size;
+      const linked = new Set();
+      pairs.forEach(pr => { linked.add(pr.a); linked.add(pr.b); });
+      stat.isolated = inScope.filter(c => !linked.has(c.id)).length;
+
+      const list = [...pairs.values()].filter(pr => W.cats.has(pr.cat.key));
+      const used = new Set();
+      list.forEach(pr => { used.add(pr.a); used.add(pr.b); });
+      const ids = new Set(used);
+      if (!W.hideIso) inScope.forEach(c => ids.add(c.id));
+
+      byId.clear();
+      const chosen = [...ids].map(id => byAll.get(id)).filter(Boolean);
+      const total = chosen.length;
+      nodes = chosen.map((c, i) => {
+        const cached = posCache.get(c.id);
+        const ang = (i / Math.max(1, total)) * Math.PI * 2;
+        const rad = 140 + Math.sqrt(total) * 45;
+        const outside = !scopeIds.has(c.id);
+        const n = {
+          id: c.id, c, name: c.name || "Unnamed", mini: !!c.mini, outside,
+          img: avatarOf(c), color: outside ? "var(--ink-light)" : fandomColor(fandomOf(c)),
+          x: cached ? cached.x : Math.cos(ang) * rad, y: cached ? cached.y : Math.sin(ang) * rad,
+          vx: 0, vy: 0, fx: 0, fy: 0, pinned: false, deg: 0, r: 20, fresh: !cached,
+        };
+        byId.set(n.id, n);
+        return n;
+      });
+      edges = list.map(pr => {
+        const a = byId.get(pr.a), b = byId.get(pr.b);
+        if (!a || !b) return null;
+        a.deg++; b.deg++;
+        const types = [...new Set(pr.items.map(i => i.type).filter(Boolean))];
+        return { a, b, cat: pr.cat, items: pr.items, label: types.join(" / ").slice(0, 44) };
+      }).filter(Boolean);
+      nodes.forEach(n => { n.r = (n.mini || n.outside ? 14 : 20) + Math.min(n.deg, 10) * 1.8; });
+      if (W.selected && !byId.has(W.selected)) W.selected = null;
+    }
+
+    const REPEL = 14000, LINK = 120, SPRING = 0.035, GRAVITY = 0.012;
+    function step(maxMove) {
+      const N = nodes, n = N.length;
+      for (let i = 0; i < n; i++) { N[i].fx = 0; N[i].fy = 0; }
+      for (let i = 0; i < n; i++) {
+        const a = N[i];
+        for (let j = i + 1; j < n; j++) {
+          const b = N[j];
+          let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+          if (d2 < 1) { dx = ((i * 7919 + j) % 13 - 6) / 6 + 0.3; dy = ((j * 104729 + i) % 11 - 5) / 5 + 0.3; d2 = dx * dx + dy * dy; }
+          const d = Math.sqrt(d2);
+          let f = REPEL / d2;
+          const min = a.r + b.r + 36;
+          if (d < min) f += (min - d) * 0.6;
+          const fx = dx / d * f, fy = dy / d * f;
+          a.fx += fx; a.fy += fy; b.fx -= fx; b.fy -= fy;
+        }
+      }
+      for (const e of edges) {
+        const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const f = (d - (LINK + e.a.r + e.b.r)) * SPRING, fx = dx / d * f, fy = dy / d * f;
+        e.a.fx += fx; e.a.fy += fy; e.b.fx -= fx; e.b.fy -= fy;
+      }
+      for (let i = 0; i < n; i++) {
+        const a = N[i];
+        a.fx -= a.x * GRAVITY; a.fy -= a.y * GRAVITY;
+        if (a.pinned) { a.vx = a.vy = 0; continue; }
+        a.vx = (a.vx + a.fx) * 0.6; a.vy = (a.vy + a.fy) * 0.6;
+        const sp = Math.sqrt(a.vx * a.vx + a.vy * a.vy);
+        if (sp > maxMove) { a.vx *= maxMove / sp; a.vy *= maxMove / sp; }
+        a.x += a.vx; a.y += a.vy;
+      }
+    }
+    const savePositions = () => nodes.forEach(n => posCache.set(n.id, { x: n.x, y: n.y }));
+    function prerun() {
+      const iter = nodes.length > 250 ? 150 : nodes.length ? (nodes.every(n => !n.fresh) ? 90 : 320) : 0;
+      for (let t = 0; t < iter; t++) step(60 * (1 - t / iter) + 1.5);
+    }
+    function reheat(t) { temp = Math.max(temp, t); if (!raf) raf = requestAnimationFrame(loop); }
+    function loop() {
+      raf = null;
+      if (temp < 1.2) { savePositions(); return; }
+      step(temp); temp *= 0.965; place();
+      raf = requestAnimationFrame(loop);
+    }
+
+    function draw() {
+      svg.innerHTML = "";
+      gEdges = svgEl("g"); gNodes = svgEl("g");
+      svg.append(gEdges, gNodes);
+      edges.forEach(e => {
+        const g = svgEl("g", { class: "web-edge" });
+        const line = svgEl("line", { class: "web-edge-line", stroke: e.cat.color });
+        const hit = svgEl("line", { class: "web-edge-hit" });
+        const tip = svgEl("title");
+        tip.textContent = `${e.a.name} ↔ ${e.b.name}` + e.items.map(i => i.type ? `\n${i.from === e.a.id ? e.a.name : e.b.name}: ${i.type}` : "").join("");
+        hit.appendChild(tip);
+        const text = svgEl("text", { class: "web-elabel" });
+        text.textContent = e.label;
+        g.append(line, hit, text);
+        gEdges.appendChild(g);
+        e.g = g; e.line = line; e.hit = hit; e.text = text;
+      });
+      nodes.forEach((n, i) => {
+        const g = svgEl("g", { class: "web-node" + (n.mini ? " mini" : "") + (n.outside ? " outside" : ""), "data-id": n.id });
+        const tip = svgEl("title");
+        tip.textContent = n.name + (n.outside ? ` — ${fandomOf(n.c)} (outside)` : "") + (n.mini ? " (mini profile)" : "");
+        const ring = svgEl("circle", { class: "web-ring", r: n.r, stroke: n.color });
+        const init = svgEl("text", { class: "web-initial", "font-size": Math.round(n.r * 0.95) });
+        init.textContent = (n.name[0] || "?").toUpperCase();
+        g.append(tip, ring, init);
+        if (n.img) {
+          const cid = "fwc" + i, cp = svgEl("clipPath", { id: cid });
+          cp.appendChild(svgEl("circle", { r: n.r - 1.5 }));
+          g.append(cp, svgEl("image", { href: n.img, x: -n.r, y: -n.r, width: n.r * 2, height: n.r * 2, preserveAspectRatio: "xMidYMid slice", "clip-path": `url(#${cid})` }));
+        }
+        const label = svgEl("text", { class: "web-label", y: n.r + 14 });
+        wrapTreeLabel(n.name, 16).forEach((line, li) => {
+          const ts = svgEl("tspan", { x: 0, dy: li ? 12 : 0 });
+          ts.textContent = line; label.appendChild(ts);
+        });
+        g.appendChild(label);
+        gNodes.appendChild(g);
+        n.g = g;
+      });
+    }
+    function place() {
+      nodes.forEach(n => n.g && n.g.setAttribute("transform", `translate(${n.x.toFixed(1)},${n.y.toFixed(1)})`));
+      edges.forEach(e => {
+        const x1 = e.a.x.toFixed(1), y1 = e.a.y.toFixed(1), x2 = e.b.x.toFixed(1), y2 = e.b.y.toFixed(1);
+        [e.line, e.hit].forEach(l => { l.setAttribute("x1", x1); l.setAttribute("y1", y1); l.setAttribute("x2", x2); l.setAttribute("y2", y2); });
+        e.text.setAttribute("x", ((e.a.x + e.b.x) / 2).toFixed(1));
+        e.text.setAttribute("y", ((e.a.y + e.b.y) / 2 - 5).toFixed(1));
+      });
+    }
+    function highlight() {
+      const focus = W.hover || W.selected;
+      let near = null;
+      if (focus) { near = new Set([focus]); edges.forEach(e => { if (e.a.id === focus) near.add(e.b.id); else if (e.b.id === focus) near.add(e.a.id); }); }
+      const hits = W.q ? new Set(nodes.filter(n => searchMatch(n.c, W.q)).map(n => n.id)) : null;
+      nodes.forEach(n => {
+        n.g.classList.toggle("dim", !!((near && !near.has(n.id)) || (hits && !hits.has(n.id))));
+        n.g.classList.toggle("sel", n.id === W.selected);
+        n.g.classList.toggle("hot", n.id === focus);
+      });
+      edges.forEach(e => {
+        const inc = !!focus && (e.a.id === focus || e.b.id === focus);
+        e.g.classList.toggle("active", inc);
+        e.g.classList.toggle("dim", (!!focus && !inc) || !!(hits && !(hits.has(e.a.id) && hits.has(e.b.id))));
+      });
+    }
+
+    function select(id) { W.selected = id; highlight(); sidePanel(); }
+    function sidePanel() {
+      const sel = W.selected && byId.get(W.selected);
+      if (sel) {
+        const inc = edges.filter(e => e.a === sel || e.b === sel);
+        const rows = inc.map(e => {
+          const other = e.a === sel ? e.b : e.a;
+          return `<button type="button" class="web-link-row" data-id="${escHtml(other.id)}"><span class="web-swatch" style="background:${e.cat.color}"></span>
+            <span>${escHtml(other.name)}</span><span class="web-link-type">${escHtml(e.label || "—")}</span></button>`;
+        }).join("");
+        const open = sel.mini
+          ? `<button type="button" class="web-open" data-mini="${escHtml(sel.id)}">View mini profile</button>`
+          : `<a class="web-open" href="character.html?id=${encodeURIComponent(sel.id)}">Open profile →</a>`;
+        panel.innerHTML = `<button type="button" class="web-back" id="fw-back">← Back to overview</button>
+          <h2>${escHtml(sel.name)}</h2><div class="web-sub">${escHtml(fandomOf(sel.c))}${sel.mini ? " · mini profile" : ""}${sel.outside ? " · outside" : ""}</div>
+          <h3>Connections (${inc.length})</h3><div class="web-links">${rows || `<span class="web-stat">No visible connections with the current filters.</span>`}</div>${open}`;
+        return;
+      }
+      const legend = CATS.map(c => `<label><input type="checkbox" data-cat="${c.key}" ${W.cats.has(c.key) ? "checked" : ""} />
+        <span class="web-swatch" style="background:${c.color}"></span>${c.label}<span class="web-count">${stat.catCounts[c.key] || 0}</span></label>`).join("");
+      const iso = stat.isolated ? `<div class="web-stat">${plural(stat.isolated, "character")} in ${escHtml(scopeLabel())} ${stat.isolated === 1 ? "has" : "have"} no relationships yet${W.hideIso ? " (hidden)" : ""}.</div>` : "";
+      panel.innerHTML = `<h2>Relationship net</h2>
+        <div class="web-stat">${plural(nodes.length, "character")} · ${plural(edges.length, "connection")}</div>${iso}
+        <h3>Connection types</h3><div class="web-legend">${legend}</div>
+        <div class="web-stat" style="font-size:.72rem;color:var(--ink-light)">Colours are guessed from the relationship type text. Dashed circles are mini profiles or people outside ${scope ? "the subgroup" : "the fandom"}.</div>`;
+    }
+
+    const pz = PanZoom(svg, {
+      getBounds: () => {
+        if (!nodes.length) return null;
+        let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+        nodes.forEach(n => { a = Math.min(a, n.x - n.r); b = Math.max(b, n.x + n.r); c = Math.min(c, n.y - n.r); d = Math.max(d, n.y + n.r + 42); });
+        return { x: a - 50, y: c - 40, w: b - a + 100, h: d - c + 70 };
+      },
+      find: e => { const el = e.target.closest(".web-node"); return el ? byId.get(el.getAttribute("data-id")) || null : null; },
+      move: (n, dx, dy) => { n.pinned = true; n.x += dx; n.y += dy; n.vx = n.vy = 0; reheat(10); place(); },
+      release: (n, moved) => { n.pinned = false; if (moved) savePositions(); },
+      click: n => { if (n) select(W.selected === n.id ? null : n.id); else if (W.selected) select(null); },
+    });
+    activePZ.web = pz;
+    zoomButtons(p, pz);
+
+    svg.addEventListener("dblclick", e => {
+      const el = e.target.closest(".web-node"), n = el && byId.get(el.getAttribute("data-id"));
+      if (n && !n.mini) location.href = `character.html?id=${encodeURIComponent(n.id)}`;
+    });
+    svg.addEventListener("mouseover", e => {
+      const el = e.target.closest(".web-node"), id = el ? el.getAttribute("data-id") : null;
+      if (id !== W.hover) { W.hover = id; highlight(); }
+    });
+    svg.addEventListener("mouseleave", () => { if (W.hover) { W.hover = null; highlight(); } });
+
+    panel.addEventListener("click", e => {
+      if (e.target.closest("#fw-back")) { select(null); return; }
+      const row = e.target.closest(".web-link-row");
+      if (row) { const id = row.getAttribute("data-id"), n = byId.get(id); select(id); if (n) pz.centerOn(n.x, n.y); return; }
+      const mini = e.target.closest("[data-mini]");
+      if (mini) { const c = all.find(x => x.id === mini.getAttribute("data-mini")); if (c) openMiniProfile(c.id, c.name, null); }
+    });
+    panel.addEventListener("change", e => {
+      const cb = e.target.closest("input[data-cat]");
+      if (!cb) return;
+      if (cb.checked) W.cats.add(cb.dataset.cat); else W.cats.delete(cb.dataset.cat);
+      rebuild();
+    });
+
+    function rebuild() {
+      if (raf) { cancelAnimationFrame(raf); raf = null; }
+      temp = 0;
+      build();
+      if (!nodes.length) {
+        svg.innerHTML = "";
+        emptyEl.style.display = "flex";
+        emptyEl.textContent = !stat.pairs
+          ? `No relationships between characters of ${scopeLabel()} yet. Add some in a character’s “Relationships” tab and they appear here.`
+          : "Nothing matches the current filters.";
+        pz.fit(); sidePanel();
+        return;
+      }
+      emptyEl.style.display = "none";
+      prerun();
+      nodes.forEach(n => { n.fresh = false; });
+      savePositions(); draw(); place();
+      if (!pz.touched || !pz.view) pz.fit(); else pz.apply();
+      highlight(); sidePanel();
+    }
+
+    $("#fw-iso").addEventListener("change", e => { W.hideIso = e.target.checked; rebuild(); });
+    $("#fw-minis").addEventListener("change", e => { W.minis = e.target.checked; rebuild(); });
+    $("#fw-out").addEventListener("change", e => { W.outside = e.target.checked; rebuild(); });
+    $("#fw-relayout").addEventListener("click", () => { posCache.clear(); rebuild(); });
+    const search = $("#fw-search");
+    search.value = W.q;
+    search.addEventListener("input", () => { W.q = search.value.trim().toLowerCase(); highlight(); });
+    search.addEventListener("keydown", e => {
+      if (e.key !== "Enter" || !W.q) return;
+      const hit = nodes.find(n => searchMatch(n.c, W.q));
+      if (hit) { select(hit.id); pz.centerOn(hit.x, hit.y); }
+    });
+    rebuild();
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // MERGED FAMILY TREE TAB
+  // Every in-scope character's effective tree (own tree + what other profiles say about them)
+  // is merged into one map. Shared relatives are the same node, so nothing is drawn twice;
+  // families that aren't connected sit side by side, each with a small caption.
+  // ══════════════════════════════════════════════════════════════════════
+  function renderTree() {
+    const p = $("#fp-tree");
+    if (!inScope.length) { p.innerHTML = emptyMsg(); return; }
+    const byId = new Map(all.map(c => [c.id, c]));
+    const ROLES = ["parents", "partners", "children"];
+    const map = {};
+    const ensure = id => map[id] || (map[id] = { parents: [], partners: [], children: [] });
+    const loners = [];
+
+    inScope.forEach(c => {
+      let eff = {};
+      try { eff = buildEffectiveTree(c, all).map; } catch (err) { console.error(err); }
+      const reach = eff[c.id] ? treeReach(eff, c.id, new Set()) : new Set();
+      if (reach.size < 2) { loners.push(c); return; }
+      reach.forEach(id => {
+        const nd = eff[id], m = ensure(id);
+        ROLES.forEach(r => nd[r].forEach(x => { if (reach.has(x) && !m[r].includes(x)) m[r].push(x); }));
+      });
+    });
+
+    // connected pieces of the merged map
+    const seen = new Set(), comps = [];
+    Object.keys(map).forEach(id => {
+      if (seen.has(id)) return;
+      const ids = [...treeReach(map, id, new Set())];
+      ids.forEach(x => seen.add(x));
+      const sub = {};
+      ids.forEach(x => { sub[x] = map[x]; });
+      const mem = ids.map(x => byId.get(x)).filter(c => c && scopeIds.has(c.id)).sort(byName);
+      comps.push({ ids, map: sub, members: mem, focal: (mem[0] || { id: ids[0] }).id });
+    });
+    comps.sort((a, b) => b.members.length - a.members.length || ((a.members[0] || {}).name || "").localeCompare((b.members[0] || {}).name || ""));
+
+    const lonerNote = loners.length
+      ? `<p class="ft-note">No family tree yet: ${loners.map(charLink).join(", ")}. Add relatives on a character’s Family Tree tab and they appear here.</p>` : "";
+    if (!comps.length) {
+      p.innerHTML = `<p class="fandom-empty">None of the characters in ${escHtml(scopeLabel())} has a family tree yet. Open a character, go to its Family Tree tab, turn on Edit mode and add relatives.</p>${lonerNote}`;
+      return;
+    }
+
+    const R = T.NODE_R, LINE = 15, HEAD = 40, GAP = 70;
+    let clip = 0;
+    const laid = comps.map(cm => {
+      const L = layoutFamilyTree(cm.map, cm.focal);
+      let maxX = 0, maxY = 0;
+      L.pos.forEach(q => { maxX = Math.max(maxX, q.x); maxY = Math.max(maxY, q.y); });
+      return { cm, L, w: maxX + 2 * R + 80, h: maxY + R + 90 + HEAD };
+    });
+    // shelf-pack the families into rows so many small trees don't become one endless strip
+    const area = laid.reduce((s, c) => s + c.w * c.h, 0);
+    const rowMax = Math.max(Math.max(...laid.map(c => c.w)), Math.sqrt(area) * 1.7);
+    let x = 0, y = 0, rowH = 0, right = 0;
+    laid.forEach(c => {
+      if (x > 0 && x + c.w > rowMax) { x = 0; y += rowH + GAP; rowH = 0; }
+      c.ox = x; c.oy = y;
+      x += c.w + GAP; rowH = Math.max(rowH, c.h);
+      right = Math.max(right, c.ox + c.w);
+    });
+    const bounds = { x: 0, y: 0, w: right, h: y + rowH };
+
+    let defs = `<defs><filter id="ft-desat"><feColorMatrix type="saturate" values="0"/></filter>`, conns = "", nodes_ = "", anyDead = false, anyOut = false;
+
+    laid.forEach(({ cm, L, ox, oy }) => {
+      const EMPTY = { parents: [], partners: [], children: [] };
+      const get = n => cm.map[n] || EMPTY;
+      const pos = new Map();
+      L.pos.forEach((q, id) => pos.set(id, { x: ox + 40 + R + q.x, y: oy + HEAD + q.y }));
+      const { gen, unitOf } = L;
+
+      // caption
+      const names = cm.members.map(c => c.name || "Unnamed");
+      const cap = names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ");
+      nodes_ += `<text class="ft-title" x="${ox + 40}" y="${oy + 24}">${escHtml(cap)}</text>`;
+
+      const heart = (hx, hy) => `<text x="${hx}" y="${hy}" text-anchor="middle" font-size="13" font-family="serif" fill="var(--ink-light)">♥</text>`;
+      const done2 = new Set();
+      pos.forEach((q, id) => get(id).partners.forEach(other => {
+        const o = pos.get(other);
+        if (!o || q.y !== o.y) return;
+        const k = [id, other].sort().join("|||");
+        if (done2.has(k)) return;
+        done2.add(k);
+        const [l, r] = q.x <= o.x ? [q, o] : [o, q];
+        const ua = unitOf.get(id), ub = unitOf.get(other);
+        if (ua && ub && ua.u === ub.u && Math.abs(ua.i - ub.i) === 1) {
+          conns += `<line x1="${l.x + R}" y1="${l.y}" x2="${r.x - R}" y2="${r.y}" class="ft-conn-partner"/>` + heart((l.x + r.x) / 2, l.y - 7);
+        } else {
+          const top = l.y - R;
+          conns += `<path d="M${l.x} ${top} C${l.x} ${top - 44},${r.x} ${top - 44},${r.x} ${top}" class="ft-conn-partner"/>` + heart((l.x + r.x) / 2, top - 30);
+        }
+      }));
+
+      const groups = new Map();
+      pos.forEach((_, child) => {
+        const ps = get(child).parents.filter(pp => pos.has(pp) && gen.get(pp) === gen.get(child) - 1);
+        if (!ps.length) return;
+        ps.sort((a, b) => pos.get(a).x - pos.get(b).x);
+        const key = ps.join("|||");
+        if (!groups.has(key)) groups.set(key, { parents: ps, children: [] });
+        groups.get(key).children.push(child);
+      });
+      const stagger = new Map();
+      groups.forEach(gr => {
+        const pPos = gr.parents.map(id => pos.get(id));
+        const py = pPos[0].y, cy = pos.get(gr.children[0]).y;
+        const idx = stagger.get(py) || 0;
+        stagger.set(py, idx + 1);
+        const busY = cy - R - 22 - (idx % 3) * 8;
+        const ua = gr.parents.length === 2 ? unitOf.get(gr.parents[0]) : null;
+        const ub = gr.parents.length === 2 ? unitOf.get(gr.parents[1]) : null;
+        const couple = ua && ub && ua.u === ub.u && Math.abs(ua.i - ub.i) === 1 && get(gr.parents[0]).partners.includes(gr.parents[1]);
+        const xs = gr.children.map(c => pos.get(c).x);
+        if (couple) {
+          const mx = (pPos[0].x + pPos[1].x) / 2;
+          conns += `<line x1="${mx}" y1="${py}" x2="${mx}" y2="${busY}" class="ft-conn"/>`;
+          xs.push(mx);
+        } else {
+          pPos.forEach(pp => { conns += `<line x1="${pp.x}" y1="${py + R}" x2="${pp.x}" y2="${busY}" class="ft-conn"/>`; xs.push(pp.x); });
+        }
+        const a = Math.min(...xs), b = Math.max(...xs);
+        if (b > a) conns += `<line x1="${a}" y1="${busY}" x2="${b}" y2="${busY}" class="ft-conn"/>`;
+        gr.children.forEach(c => { const cp = pos.get(c); conns += `<line x1="${cp.x}" y1="${busY}" x2="${cp.x}" y2="${cp.y - R}" class="ft-conn"/>`; });
+      });
+
+      pos.forEach((q, id) => {
+        const c = byId.get(id) || { name: "(deleted character)" };
+        const name = c.name || "Unnamed", dead = !!c.deceased, out = !scopeIds.has(id);
+        if (dead) anyDead = true;
+        if (out) anyOut = true;
+        const img = c.titleImage || c.refImage || "", cid = `ftc${++clip}`;
+        defs += `<clipPath id="${cid}"><circle cx="${q.x}" cy="${q.y}" r="${R}"/></clipPath>`;
+        const imgEl = img
+          ? `<image href="${escHtml(img)}" x="${q.x - R}" y="${q.y - R}" width="${R * 2}" height="${R * 2}" clip-path="url(#${cid})" preserveAspectRatio="xMidYMid slice"${dead ? ` filter="url(#ft-desat)" opacity="0.6"` : ""}/>`
+          : `<text x="${q.x}" y="${q.y}" text-anchor="middle" dominant-baseline="central" font-family="Cormorant Garamond,serif" font-size="${Math.round(R * 0.85)}" fill="var(--ink-light)"${dead ? ` opacity="0.6"` : ""}>${escHtml((name[0] || "?").toUpperCase())}</text>`;
+        const ring = out ? `stroke="var(--ink-light)" stroke-width="1.5" stroke-dasharray="5 4"` : `stroke="var(--ink)" stroke-width="2"`;
+        const lines = wrapTreeLabel(dead ? `† ${name}` : name, T.LABEL_MAX);
+        const tspans = lines.map((ln, i) => `<tspan x="${q.x}" dy="${i === 0 ? 0 : LINE}">${escHtml(ln)}</tspan>`).join("");
+        const tgt = c.id ? (c.mini ? `data-person-id="${escHtml(id)}"` : `data-href="character.html?id=${encodeURIComponent(id)}"`) : "";
+        const tip = `<title>${escHtml(name + (dead ? " (deceased)" : "") + (out ? ` — not in ${scope ? "this subgroup" : "this fandom"}` : ""))}</title>`;
+        nodes_ += `<g class="ft-node${out ? " ft-node--out" : ""}" ${tgt}>${tip}
+          <circle cx="${q.x}" cy="${q.y}" r="${R}" fill="${dead ? "var(--surface)" : "var(--card)"}" ${ring}/>${imgEl}
+          <text x="${q.x}" y="${q.y + R + 16}" text-anchor="middle" font-family="DM Sans,sans-serif" font-size="12" font-weight="${out ? 400 : 500}"
+            fill="${dead || out ? "var(--ink-light)" : "var(--ink)"}" stroke="var(--surface)" stroke-width="4" stroke-linejoin="round" paint-order="stroke">${tspans}</text></g>`;
+      });
+    });
+    defs += `</defs>`;
+
+    const people = new Set(laid.flatMap(c => c.cm.ids)).size;
+    const legend = [
+      anyOut ? `<span>Dashed circle = not in ${scope ? "this subgroup" : "this fandom"} (a relative from elsewhere)</span>` : "",
+      anyDead ? `<span>† greyed out = deceased</span>` : "",
+      `<span>Drag to pan · Ctrl + scroll or pinch to zoom · click someone to open them</span>`,
+    ].filter(Boolean).join("");
+    p.innerHTML = `
+      <div class="web-canvas-wrap fandom-canvas"><svg id="ft-svg" class="web-svg" xmlns="${NS}"></svg>${zoomHtml}</div>
+      <p class="ft-note">${plural(laid.length, "family tree")} · ${plural(people, "person")} in total. Relatives shared by several characters are drawn once.</p>
+      <div class="ft-legend">${legend}</div>${lonerNote}`;
+
+    const svg = $("#ft-svg");
+    svg.innerHTML = defs + conns + nodes_;
+    const pz = PanZoom(svg, {
+      ctrlWheel: true,
+      getBounds: () => ({ x: bounds.x - 20, y: bounds.y - 10, w: bounds.w + 40, h: bounds.h + 30 }),
+      find: e => e.target.closest(".ft-node"),
+      click: el => {
+        if (!el) return;
+        const href = el.getAttribute("data-href"), pid = el.getAttribute("data-person-id");
+        if (href) location.href = href; else if (pid) openPersonById(pid, null);
+      },
+    });
+    activePZ.tree = pz;
+    zoomButtons(p, pz);
+    pz.fit(T.MIN_VIEW_W);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // FANDOM GALLERY TAB
+  // A picture shows up when two or more characters IN SCOPE are on it — the owner of the gallery
+  // plus everybody tagged. The same image listed on several galleries is shown once.
+  // ══════════════════════════════════════════════════════════════════════
+  let galFilter = "";
+
+  function renderGallery() {
+    const p = $("#fp-gallery");
+    if (!inScope.length) { p.innerHTML = emptyMsg(); return; }
+    const byId = new Map(all.map(c => [c.id, c]));
+    const m = new Map();
+    all.forEach(owner => (owner.gallery || []).forEach(g => {
+      const src = clean(g.src);
+      if (!src) return;
+      let e = m.get(src);
+      if (!e) { e = { src, caption: "", year: "", ids: new Set() }; m.set(src, e); }
+      e.ids.add(owner.id);
+      (g.characterIds || []).forEach(id => e.ids.add(id));
+      if (!e.caption && clean(g.caption)) e.caption = clean(g.caption);
+      if (!e.year && clean(g.year)) e.year = clean(g.year);
+    }));
+    const all2 = [...m.values()].map(e => {
+      const ids = [...e.ids].filter(id => byId.has(id));
+      return { ...e, ids, inS: ids.filter(id => scopeIds.has(id)) };
+    }).filter(e => e.inS.length >= 2);
+
+    const featuring = new Map();
+    all2.forEach(e => e.inS.forEach(id => featuring.set(id, byId.get(id))));
+    if (galFilter && !featuring.has(galFilter)) galFilter = "";
+    const items = all2.filter(e => !galFilter || e.inS.includes(galFilter))
+      .sort((a, b) => (parseInt(b.year) || 0) - (parseInt(a.year) || 0) || a.caption.localeCompare(b.caption))
+      .map(e => ({
+        src: e.src, caption: e.caption, year: e.year,
+        _fromChar: e.inS.map(id => byId.get(id).name || "Unnamed").join(", "),
+        _ids: e.ids, _inS: new Set(e.inS),
+      }));
+
+    const opts = [...featuring.values()].sort(byName)
+      .map(c => `<option value="${escHtml(c.id)}"${c.id === galFilter ? " selected" : ""}>${escHtml(c.name || "Unnamed")}</option>`).join("");
+    p.innerHTML = `
+      <div class="fandom-gal-head">
+        <span>Pictures with two or more characters from ${escHtml(scopeLabel())}.</span>
+        ${featuring.size ? `<label>Featuring <select id="fg-who"><option value="">Anyone</option>${opts}</select></label>` : ""}
+        <span class="fandom-gal-count">${plural(items.length, "picture")}</span>
+      </div>
+      <div class="gallery-grid" id="fg-grid"></div>`;
+
+    const empty = all2.length
+      ? "No pictures match this filter."
+      : `No pictures yet with two or more characters from ${scopeLabel()}. Tag characters on a gallery image (the “Characters” column of the gallery editor) and the picture shows up here by itself.`;
+    renderMasonry($("#fg-grid"), items, empty, item => {
+      const ids = [...item._ids].map(id => byId.get(id)).sort((a, b) => (item._inS.has(b.id) - item._inS.has(a.id)) || byName(a, b));
+      const who = ids.map(c => item._inS.has(c.id) ? charLink(c) : `<span class="out">${escHtml(c.name || "Unnamed")}</span>`).join(", ");
+      return `<div class="gallery-meta"><span class="gallery-caption">${escHtml(item.caption || "")}</span>
+          <div class="gallery-meta-right">${item.year ? `<span class="gallery-year">${escHtml(item.year)}</span>` : ""}</div></div>
+        <div class="fandom-gal-who">${who}</div>`;
+    });
+    const sel = $("#fg-who");
+    if (sel) sel.addEventListener("change", () => { galFilter = sel.value; renderGallery(); });
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // TABS + INIT
+  // ══════════════════════════════════════════════════════════════════════
+  const TABS = { characters: renderCharacters, stats: renderStats, web: renderWeb, tree: renderTree, gallery: renderGallery };
+
+  function showTab(t, push) {
+    if (!TABS[t]) t = "characters";
+    tab = t;
+    main.querySelectorAll("#fandom-tabs .overview-tab").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
+    Object.keys(TABS).forEach(k => { $("#fp-" + k).style.display = k === t ? "" : "none"; });
+    if (!done[t]) {
+      try { TABS[t](); } catch (err) { console.error("fandom:", t, err); $("#fp-" + t).innerHTML = `<p class="fandom-empty">Something went wrong drawing this tab (see the console).</p>`; }
+      done[t] = true;
+    } else if (activePZ[t]) activePZ[t].refit();
+    if (push) { try { history.replaceState(null, "", location.pathname + location.search + (t === "characters" ? "" : "#" + t)); } catch (_) {} }
+  }
+
+  function renderAll() {
+    load();
+    renderHeader();
+    renderScopeBar();
+    Object.keys(done).forEach(k => delete done[k]);
+    Object.keys(activePZ).forEach(k => delete activePZ[k]);
+    if (!FANDOM || !members.length) {
+      Object.keys(TABS).forEach(k => { $("#fp-" + k).style.display = k === "characters" ? "" : "none"; });
+      $("#fandom-tabs").style.display = "none";
+      $("#fp-characters").innerHTML = `<p class="fandom-empty">${FANDOM ? `There are no characters in “${escHtml(FANDOM)}”.` : "No fandom selected."} <a href="index.html">Back to all characters</a></p>`;
+      return;
+    }
+    $("#fandom-tabs").style.display = "";
+    showTab(tab, false);
+  }
+
+  $("#fandom-tabs").addEventListener("click", e => { const b = e.target.closest(".overview-tab"); if (b) showTab(b.dataset.tab, true); });
+  main.addEventListener("click", e => {
+    const tag = e.target.closest(".fandom-tag");
+    if (tag) { setScope(tag.getAttribute("data-g")); return; }
+    if (e.target.closest("[data-edit-inline]")) { openGroupEditor(scope || null); return; }
+    const person = e.target.closest("a[data-person-id]");
+    if (person) { e.preventDefault(); openPersonById(person.getAttribute("data-person-id"), null); }
+  });
+  window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (TABS[h]) showTab(h, false); });
+
+  // Mini-profile edits (opened from the tree / net) call this to redraw whatever is on screen.
+  window.refreshPersonViews = function () { renderAll(); };
+
+  const h0 = location.hash.slice(1);
+  if (TABS[h0]) tab = h0;
+  renderAll();
+  (async function () {
+    if (typeof isConnected === "function" && isConnected()) { await loadFromGist(); renderAll(); }
+    else if (typeof setStatus === "function") setStatus("off");
+  })();
+})();

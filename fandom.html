@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <script>try { var t = localStorage.getItem('oc_theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); document.documentElement.dataset.theme = t; } catch (e) { }</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fandom — June's Character Storage</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500;600&family=DM+Sans:wght@300;400;500&display=swap"
+    rel="stylesheet" />
+
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="stats.css" />
+  <link rel="stylesheet" href="features.css" />
+  <link rel="stylesheet" href="web.css" />
+  <link rel="stylesheet" href="fandom.css" />
+</head>
+
+<body>
+
+  <nav>
+    <a href="index.html" class="nav-logo">June's Character Storage</a>
+    <div class="nav-right">
+      <a href="web.html" class="nav-stats-btn" title="Relationship web">🕸<span class="nav-label"> Web</span></a>
+      <a href="stats.html" class="nav-stats-btn" title="Statistics">📊<span class="nav-label"> Stats</span></a>
+      <a href="index.html" class="nav-stats-btn">←<span class="nav-label"> Back to characters</span></a>
+      <span id="sync-status" class="sync-status" title=""></span>
+    </div>
+  </nav>
+
+  <main class="stats-wrap web-wrap fandom-wrap" id="fandom-main">
+    <header class="stats-header">
+      <h1 class="stats-title" id="fandom-title">Fandom</h1>
+      <p class="stats-sub" id="fandom-sub"></p>
+    </header>
+
+    <div id="scope-bar" class="scope-bar"></div>
+
+    <div class="overview-tab-bar">
+      <div class="overview-tabs" id="fandom-tabs">
+        <button type="button" class="overview-tab active" data-tab="characters">Characters</button>
+        <button type="button" class="overview-tab" data-tab="stats">Stats</button>
+        <button type="button" class="overview-tab" data-tab="web">Relationships</button>
+        <button type="button" class="overview-tab" data-tab="tree">Family tree</button>
+        <button type="button" class="overview-tab" data-tab="gallery">Gallery</button>
+      </div>
+    </div>
+
+    <section id="fp-characters" class="overview-panel"></section>
+    <section id="fp-stats" class="overview-panel" style="display:none"></section>
+    <section id="fp-web" class="overview-panel" style="display:none"></section>
+    <section id="fp-tree" class="overview-panel" style="display:none"></section>
+    <section id="fp-gallery" class="overview-panel" style="display:none"></section>
+  </main>
+
+  <footer>
+    <span class="footer-logo">June's Character Storage</span>
+    <span class="footer-copy">© 2026 — All rights reserved</span>
+  </footer>
+
+  <!-- Subgroup editor -->
+  <div id="sg-overlay" class="editor-overlay">
+    <div class="editor-modal" style="max-width:560px">
+      <div class="editor-modal-header">
+        <h2 id="sg-title" class="editor-modal-title">New subgroup</h2>
+        <button type="button" id="sg-close" class="editor-close" aria-label="Close">✕</button>
+      </div>
+      <form id="sg-form" class="editor-form">
+        <fieldset class="editor-fieldset">
+          <legend>Name</legend>
+          <label class="editor-label-full">
+            <input type="text" id="sg-name" maxlength="40" placeholder="e.g. AU 1" autocomplete="off" />
+          </label>
+        </fieldset>
+        <fieldset class="editor-fieldset">
+          <legend>Characters</legend>
+          <input type="search" id="sg-filter" class="sg-filter" placeholder="Filter characters…" autocomplete="off" />
+          <div id="sg-list" class="sg-list"></div>
+          <p class="editor-field-hint" id="sg-count"></p>
+        </fieldset>
+        <p class="sg-err" id="sg-err" role="alert"></p>
+        <div class="editor-actions">
+          <div class="editor-delete-zone">
+            <button type="button" id="sg-delete" class="editor-btn-delete" style="display:none">Delete subgroup</button>
+          </div>
+          <button type="button" class="editor-btn-cancel" id="sg-cancel">Cancel</button>
+          <button type="submit" class="editor-btn-save">Save subgroup</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+  <script src="features.js"></script>
+  <script src="fandom.js"></script>
+</body>
+
+</html>
