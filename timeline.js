@@ -54,6 +54,17 @@
   }
   const titleOf = p => p.label || autoLabel(p);
 
+  // "Now" can be given a year (or any text, e.g. "Year 1204"). When it is a whole number and a
+  // point is measured in whole years, the point's own year is worked out from it.
+  const nowYear = c => String((c && c.timelineNow && c.timelineNow.year) || "").trim();
+  function pointYear(c, p) {
+    const y = nowYear(c);
+    if (!/^-?\d+$/.test(y) || p.unit !== "years" || !Number.isInteger(Number(p.n))) return "";
+    return String(Number(y) + (p.dir === "future" ? 1 : -1) * Number(p.n));
+  }
+  // small grey text under a point's title: the "3 years earlier" it hides behind a label, and/or its year
+  const subOf = (c, p) => [p.label ? autoLabel(p) : "", pointYear(c, p)].filter(Boolean).join(" · ");
+
   function pointsOf(c) {
     return (Array.isArray(c && c.timeline) ? c.timeline : []).filter(p => p && typeof p === "object" && p.id);
   }
@@ -222,14 +233,15 @@
     const marks = seq.map(id => {
       if (id === NOW) {
         return `<button type="button" class="tl-mark tl-mark--now${cur === NOW ? " is-active" : ""}" data-tl-go="${NOW}" title="The current profile">
-          <span class="tl-dot"></span><span class="tl-mark-label">Now</span></button>`;
+          <span class="tl-dot"></span><span class="tl-mark-label">Now</span>
+          ${nowYear(c) ? `<span class="tl-mark-sub">${escHtml(nowYear(c))}</span>` : ""}</button>`;
       }
       const p = byId.get(id);
       const side = keyOf(p) < 0 ? "past" : "future";
       return `<button type="button" class="tl-mark tl-mark--${side}${cur === id ? " is-active" : ""}" data-tl-go="${escHtml(id)}" title="${escHtml(titleOf(p))}">
         <span class="tl-dot"></span>
         <span class="tl-mark-label">${escHtml(titleOf(p))}</span>
-        ${p.label ? `<span class="tl-mark-sub">${escHtml(autoLabel(p))}</span>` : ""}
+        ${subOf(c, p) ? `<span class="tl-mark-sub">${escHtml(subOf(c, p))}</span>` : ""}
       </button>`;
     }).join("");
 
@@ -241,7 +253,7 @@
       detail = `<div class="tl-detail">
         <div class="tl-detail-head">
           <span class="tl-detail-title">${escHtml(titleOf(p))}</span>
-          ${p.label ? `<span class="tl-detail-sub">${escHtml(autoLabel(p))}</span>` : ""}
+          ${subOf(c, p) ? `<span class="tl-detail-sub">${escHtml(subOf(c, p))}</span>` : ""}
         </div>
         ${chipsHtml(p)}
         ${noteHtml(p)}
@@ -275,23 +287,70 @@
     if (!bar.dataset.wired) { bar.dataset.wired = "1"; bar.addEventListener("click", onClick); }
   }
 
+  // Everything a point can hold, in one readable block. Bold = set at this point (or the real
+  // profile, for Now); grey = carried over from an earlier point / the main profile.
+  function factsHtml(c, pts, p, chars) {
+    const isNow = !p;
+    const r = isNow ? null : resolve(c, pts, p.id, false);
+    const own = f => isNow || r.from[f] === p;
+    const nm = id => (chars.find(x => x.id === id) || {}).name || "(deleted character)";
+    const cell = (label, inner, isOwn) =>
+      `<div class="tl-fact${isOwn ? "" : " is-inh"}"><span class="tl-fact-k">${label}</span><span class="tl-fact-v">${inner}</span></div>`;
+    const plain = f => { const v = isNow ? (c[f] || "") : r[f]; return v ? escHtml(v) : "—"; };
+
+    const img = isNow ? (c.refImage || c.titleImage || "") : (r.image || c.refImage || c.titleImage || "");
+    const imgHtml = img ? `<img class="tl-fact-img" src="${escHtml(img)}" alt="" loading="lazy" />` : "—";
+
+    const links = isNow ? mainLinks(c, chars) : (r.tree || mainLinks(c, chars));
+    const fam = [["Parents", "parents"], ["Partners", "partners"], ["Children", "children"]]
+      .filter(([, k]) => (links[k] || []).length)
+      .map(([label, k]) => `<b>${label}:</b> ${links[k].map(id => escHtml(nm(id))).join(", ")}`).join(" · ");
+
+    const rels = isNow ? (c.relationships || []) : r.relationships;
+    const MAX = 8;
+    const relTxt = rels.slice(0, MAX).map(x => {
+      const who = x.charId ? nm(x.charId) : (x.name || "Unknown");
+      return escHtml(who) + (x.type ? ` <span class="tl-fact-type">(${escHtml(x.type)})</span>` : "");
+    }).join(", ") + (rels.length > MAX ? ` <span class="tl-fact-type">+${rels.length - MAX} more</span>` : "");
+
+    return `<div class="tl-facts">
+      <div class="tl-facts-grid">
+        ${cell("Name", plain("name"), own("name"))}
+        ${cell("Pronouns", plain("pronouns"), own("pronouns"))}
+        ${cell("Age", plain("age"), own("age"))}
+        ${cell("Picture", imgHtml, isNow || (!!r.image && r.from.image === p))}
+      </div>
+      ${cell("Family", fam || "—", isNow || r.from.tree === p)}
+      ${cell("Relationships", rels.length ? relTxt : "—", isNow || r.from.relationships === p)}
+    </div>`;
+  }
+
   function renderPanel(c) {
     const panel = $("#panel-timeline");
     if (!panel) return;
     const pts = sortedPoints(c);
+    const chars = loadChars();
     const cur = activeId && pts.some(p => p.id === activeId) ? activeId : NOW;
 
     const nowCard = `<li class="tl-card tl-card--now${cur === NOW ? " is-active" : ""}">
       <div class="tl-card-head">
-        <div><span class="tl-card-title">Now</span><span class="tl-card-sub">the current profile</span></div>
-        <div class="tl-card-actions"><button type="button" class="tl-btn" data-tl-go="${NOW}">View</button></div>
-      </div></li>`;
+        <div>
+          <span class="tl-card-title">Now${nowYear(c) ? ` · ${escHtml(nowYear(c))}` : ""}</span>
+          <span class="tl-card-sub">the current profile</span>
+        </div>
+        <div class="tl-card-actions">
+          <button type="button" class="tl-btn" data-tl-go="${NOW}">View</button>
+          <button type="button" class="tl-btn" data-tl-now-edit title="Give Now a year">${nowYear(c) ? "Edit year" : "Set year"}</button>
+        </div>
+      </div>
+      ${factsHtml(c, pts, null, chars)}
+    </li>`;
 
     const card = p => `<li class="tl-card tl-card--${keyOf(p) < 0 ? "past" : "future"}${cur === p.id ? " is-active" : ""}">
       <div class="tl-card-head">
         <div>
           <span class="tl-card-title">${escHtml(titleOf(p))}</span>
-          ${p.label ? `<span class="tl-card-sub">${escHtml(autoLabel(p))}</span>` : ""}
+          ${subOf(c, p) ? `<span class="tl-card-sub">${escHtml(subOf(c, p))}</span>` : ""}
         </div>
         <div class="tl-card-actions">
           <button type="button" class="tl-btn" data-tl-go="${escHtml(p.id)}">View</button>
@@ -299,7 +358,7 @@
           <button type="button" class="tl-btn tl-btn--danger" data-tl-del="${escHtml(p.id)}" title="Delete this point" aria-label="Delete this point">✕</button>
         </div>
       </div>
-      ${chipsHtml(p)}
+      ${factsHtml(c, pts, p, chars)}
       ${noteHtml(p)}
     </li>`;
 
@@ -308,11 +367,13 @@
       <div class="tl-panel">
         <div class="tl-panel-head">
           <p class="tl-panel-hint">Add moments before or after now — a name change, a new partner, a birthday.
-            “Now” is the real profile and is never changed by the timeline.</p>
+            “Now” is the real profile and is never changed by the timeline. Dark text was set at that moment;
+            <span class="tl-grey">grey</span> text is carried over from earlier.</p>
           <button type="button" class="rel-edit-trigger" data-tl-add>＋ Add point</button>
         </div>
         ${pts.length ? `<ol class="tl-list">${past.map(card).join("")}${nowCard}${future.map(card).join("")}</ol>`
-                     : `<p class="tl-empty">No timeline points yet. <button type="button" class="rel-empty-add-btn" data-tl-add>Add one</button></p>`}
+                     : `<ol class="tl-list">${nowCard}</ol>
+                        <p class="tl-empty">No timeline points yet. <button type="button" class="rel-empty-add-btn" data-tl-add>Add one</button></p>`}
       </div>`;
     if (!panel.dataset.wired) { panel.dataset.wired = "1"; panel.addEventListener("click", onClick); }
   }
@@ -323,13 +384,14 @@
   }
 
   function onClick(e) {
-    const t = e.target.closest("[data-tl-go],[data-tl-step],[data-tl-edit],[data-tl-del],[data-tl-add],[data-tl-note]");
+    const t = e.target.closest("[data-tl-go],[data-tl-step],[data-tl-edit],[data-tl-del],[data-tl-add],[data-tl-note],[data-tl-now-edit]");
     if (!t) return;
     if (t.hasAttribute("data-tl-go"))   return goTo(t.getAttribute("data-tl-go"));
     if (t.hasAttribute("data-tl-step")) return step(parseInt(t.getAttribute("data-tl-step"), 10));
     if (t.hasAttribute("data-tl-edit")) return openEditor(t.getAttribute("data-tl-edit"));
     if (t.hasAttribute("data-tl-del"))  return deletePoint(t.getAttribute("data-tl-del"));
     if (t.hasAttribute("data-tl-add"))  return openEditor(null);
+    if (t.hasAttribute("data-tl-now-edit")) return openNowEditor();
     if (t.hasAttribute("data-tl-note")) {
       const id = t.getAttribute("data-tl-note");
       if (openNotes.has(id)) openNotes.delete(id); else openNotes.add(id);
@@ -339,9 +401,73 @@
   }
 
   // ══════════════════════════════════════════════════════════════════════
+  // "NOW" YEAR EDITOR
+  // ══════════════════════════════════════════════════════════════════════
+  function openNowEditor() {
+    const c = loadChar();
+    if (!c) return;
+    if (!$("#tl-now-overlay")) {
+      const w = document.createElement("div");
+      w.id = "tl-now-overlay";
+      w.className = "editor-overlay";
+      w.innerHTML = `
+      <div class="editor-modal" style="max-width:440px">
+        <div class="editor-modal-header">
+          <h2 class="editor-modal-title">Year of “Now”</h2>
+          <button type="button" id="tl-now-close" class="editor-close" aria-label="Close">✕</button>
+        </div>
+        <form id="tl-now-form" class="editor-form">
+          <fieldset class="editor-fieldset">
+            <legend>Now</legend>
+            <label class="editor-label-full">Year
+              <input type="text" id="tln-year" placeholder="e.g. 1204" />
+              <span class="editor-field-hint">Any text works (“Year 1204”, “Spring, Y12”). If it is a plain number, points measured in whole
+                years show their own year too — “3 years earlier” becomes 1201. Leave empty to remove it.</span>
+            </label>
+          </fieldset>
+          <div class="editor-actions">
+            <button type="button" class="editor-btn-cancel" id="tl-now-cancel">Cancel</button>
+            <button type="submit" class="editor-btn-save">Save</button>
+          </div>
+        </form>
+      </div>`;
+      document.body.appendChild(w);
+      const close = () => { w.classList.remove("open"); document.body.style.overflow = ""; };
+      $("#tl-now-close").addEventListener("click", close);
+      $("#tl-now-cancel").addEventListener("click", close);
+      $("#tl-now-form").addEventListener("submit", async e => {
+        e.preventDefault();
+        const chars = loadChars();
+        const ch = chars.find(x => x.id === charId());
+        if (!ch) return;
+        const y = ($("#tln-year").value || "").trim();
+        if (y) ch.timelineNow = { year: y }; else delete ch.timelineNow;
+        ch.updatedAt = new Date().toISOString();
+        const saving = saveCharacters(chars);
+        close();
+        renderAll(ch);
+        const ok = await saving;
+        if (!ok) alert("The year couldn’t be synced to GitHub. It is saved on this device — check the sync icon and try again.");
+      });
+    }
+    $("#tln-year").value = nowYear(c);
+    $("#tl-now-overlay").classList.add("open");
+    document.body.style.overflow = "hidden";
+    $("#tln-year").focus();
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
   // POINT EDITOR
   // ══════════════════════════════════════════════════════════════════════
-  let ed = null;       // { id, tree, treeOn, relOn, relFilled, chars, idx, c }
+  let ed = null;       // { id, tree, treeOn, relOn, relFilled, chars, idx, c, pending }
+  // Names typed in the editor that match nobody become new (mini) characters — but only when the
+  // point is saved, so cancelling never leaves strays behind. pending: id -> name
+  const pendingByName = name => {
+    const k = normName(name);
+    for (const [id, n] of ed.pending) if (normName(n) === k) return id;
+    return null;
+  };
+  const labelFor = id => ed.pending.has(id) ? ed.pending.get(id) : (ed.idx.labelOf.get(id) || "(deleted character)");
 
   function ensureModal() {
     if ($("#tl-editor-overlay")) return;
@@ -485,7 +611,7 @@
     const chars = loadChars();
     const p = pointId ? pointsOf(c).find(x => x.id === pointId) : null;
     ed = {
-      id: p ? p.id : null, c, chars, idx: buildPeopleIndex(chars),
+      id: p ? p.id : null, c, chars, idx: buildPeopleIndex(chars), pending: new Map(),
       tree: p && p.tree ? clone(p.tree) : null,
       treeOn: !!(p && p.tree),
       relOn: !!(p && Array.isArray(p.relationships)),
@@ -539,22 +665,22 @@
   function renderEdTree() {
     const body = $("#tle-tree-body");
     if (!body || !ed.tree) return;
-    const labelOf = id => ed.idx.labelOf.get(id) || "(deleted character)";
+    const labelOf = labelFor;
     const section = (role, title, cls) => {
       const pills = (ed.tree[role] || []).map(id => `
-        <span class="tree-pill">${escHtml(labelOf(id))}
+        <span class="tree-pill">${escHtml(labelOf(id))}${ed.pending.has(id) ? ' <em class="tl-new">new</em>' : ""}
           <button type="button" class="tree-pill-rm" data-tl-rm="${role}" data-id="${escHtml(id)}" title="Remove">✕</button></span>`).join("");
       return `<div class="tree-sb-section tl-tree-section">
         <p class="tree-sb-role ${cls}">${title}</p>
         <div class="tree-pills">${pills || '<span class="tree-pill-empty">None</span>'}</div>
         <div class="tree-add-row">
-          <input type="text" class="tree-add-input" data-tl-input="${role}" list="tl-people-list" placeholder="Add name…" autocomplete="off" />
+          <input type="text" class="tree-add-input" data-tl-input="${role}" list="tl-people-list" placeholder="Add name (new names create a character)…" autocomplete="off" />
           <button type="button" class="tree-add-btn" data-tl-add-role="${role}" title="Add">+</button>
         </div>
       </div>`;
     };
     body.innerHTML = `
-      <p class="editor-field-hint" style="margin:.5rem 0">This character’s direct family at this point. Their relatives’ own families stay as they are on the main tree.</p>
+      <p class="editor-field-hint" style="margin:.5rem 0">This character’s direct family at this point. Pick anyone from the suggestions — or type a new name to create them as a new character when you save. Their relatives’ own families stay as they are on the main tree.</p>
       <div class="tl-tree-grid">
         ${section("parents", "Parents", "tree-sb-role--parent")}
         ${section("partners", "Partners", "tree-sb-role--partner")}
@@ -565,18 +691,25 @@
 
   function addTreeMember(role) {
     const input = $(`[data-tl-input="${role}"]`, $("#tle-tree-body"));
-    const msg = $("#tle-tree-msg");
     const text = (input?.value || "").trim();
     if (!text) return;
+    const say = (t, info) => {                       // look the element up each time: renderEdTree() replaces it
+      const msg = $("#tle-tree-msg");
+      if (msg) { msg.textContent = t; msg.classList.toggle("tl-msg--info", !!info); }
+    };
     const found = findPeople(ed.chars, text, ed.idx);
-    const say = t => { if (msg) msg.textContent = t; };
-    if (found.length === 0) return say(`No character called “${text}”. Add them as a character first (a mini profile from Relationships is enough).`);
-    if (found.length > 1)  return say(`More than one character is called “${text}” — pick one from the suggestions (the entries with the fandom in brackets).`);
-    const id = found[0].id;
+    if (found.length > 1) return say(`More than one character is called “${text}” — pick one from the suggestions (the entries with the fandom in brackets).`);
+    let id, created = false;
+    if (found.length === 1) id = found[0].id;
+    else {
+      id = pendingByName(text);
+      if (!id) { id = generateId(); ed.pending.set(id, text); created = true; }
+    }
     if (id === ed.c.id) return say("A character can’t be their own relative.");
     if (ed.tree[role].includes(id)) return say(`${text} is already listed here.`);
     ed.tree[role].push(id);
     renderEdTree();
+    if (created) say(`“${text}” will be created as a new character when you save this point.`, true);
     $(`[data-tl-input="${role}"]`, $("#tle-tree-body"))?.focus();
   }
 
@@ -603,7 +736,7 @@
     tr.dataset.canon = rel.canon || "";      // not editable here, but kept as it was
     tr.dataset.link = rel.link || "";
     tr.innerHTML = `
-      <td><input type="text" class="tl-r-name" list="tl-people-list" placeholder="Name" autocomplete="off" value="${escHtml(label)}" /></td>
+      <td><input type="text" class="tl-r-name" list="tl-people-list" placeholder="Name (new names create a character)" autocomplete="off" value="${escHtml(label)}" /></td>
       <td><input type="text" class="tl-r-type" placeholder="e.g. best friend, rival" value="${escHtml(rel.type || "")}" /></td>
       <td><textarea class="tl-r-desc" rows="2" placeholder="Short description…">${escHtml(rel.description || "")}</textarea></td>
       <td><button type="button" class="rm-rel-row" title="Remove">✕</button></td>`;
@@ -638,7 +771,11 @@
         const found = findPeople(ed.chars, r.name, ed.idx);
         if (found.length === 1) r.person = found[0];
         else if (found.length > 1) ambiguous.push(r.name);
-        // no match: kept as plain text, nothing new is created on the site
+        else {                                   // nobody by that name yet: becomes a new character on save
+          let id = pendingByName(r.name);
+          if (!id) { id = generateId(); ed.pending.set(id, r.name); }
+          r.person = { id, name: r.name };
+        }
       });
       if (ambiguous.length) {
         alert(`More than one character is called: ${[...new Set(ambiguous)].join(", ")}.\nPick one from the suggestions (the entries with the fandom in brackets).`);
@@ -661,6 +798,13 @@
     const list = Array.isArray(c.timeline) ? c.timeline : [];
     const existing = ed.id ? list.find(p => p.id === ed.id) : null;
     const now = new Date().toISOString();
+
+    // Create the new characters (mini profiles, like the Relationships editor does) that this point uses.
+    const usedIds = new Set([...(ed.treeOn && ed.tree ? [...ed.tree.parents, ...ed.tree.partners, ...ed.tree.children] : []),
+                             ...(relationships || []).map(r => r.charId).filter(Boolean)]);
+    ed.pending.forEach((name, id) => {
+      if (usedIds.has(id) && !chars.some(x => x.id === id)) chars.push(makeMini(name, c, id));
+    });
     const point = {
       id: existing ? existing.id : generateId(),
       dir: val("tle-dir") === "future" ? "future" : "past",

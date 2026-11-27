@@ -492,6 +492,10 @@ function normalizeImported(raw) {
   c.details       = objs(c.details);
   c.stories       = objs(c.stories);
   if (c.timeline !== undefined) c.timeline = normalizeTimeline(c.timeline);
+  if (c.timelineNow !== undefined) {
+    const y = c.timelineNow && typeof c.timelineNow.year === "string" ? c.timelineNow.year.trim() : "";
+    if (y) c.timelineNow = { year: y }; else delete c.timelineNow;
+  }
   [...c.gallery, ...c.stories].forEach(x => { if (x.characterIds && !Array.isArray(x.characterIds)) delete x.characterIds; });
   return c;
 }

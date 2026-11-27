@@ -185,6 +185,25 @@ body.tl-viewing .tl-bar { border-color: var(--ink-mid); }
 }
 .tl-rel-table .rm-rel-row:hover { color: #a05050; }
 
+/* ── Full read-out on each timeline card ───────────────────────────── */
+.tl-facts { margin-top: 0.55rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.tl-facts-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.35rem 0.8rem; }
+@media (max-width: 640px) { .tl-facts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.tl-fact { display: flex; flex-direction: column; gap: 0.05rem; min-width: 0; }
+.tl-fact-k { font-family: 'DM Sans', sans-serif; font-size: 0.62rem; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--ink-light); }
+.tl-fact-v { font-family: 'DM Sans', sans-serif; font-size: 0.82rem; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.tl-fact-v b { font-weight: 600; }
+.tl-fact-type { color: var(--ink-light); }
+.tl-fact.is-inh .tl-fact-v { color: var(--ink-light); }          /* carried over, not set here */
+.tl-fact.is-inh .tl-fact-v b { font-weight: 500; }
+.tl-fact.is-inh .tl-fact-img { opacity: 0.55; }
+.tl-fact-img { width: 38px; height: 38px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); display: block; }
+.tl-grey { color: var(--ink-light); }
+
+/* new characters typed into the editor */
+.tl-new { font-style: normal; font-size: 0.62rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-light); }
+.tl-msg--info { color: var(--ink-mid); }
+
 /* ── Tree tab note while previewing ────────────────────────────────── */
 .tl-tree-note { font-family: 'DM Sans', sans-serif; font-size: 0.72rem; color: var(--ink-mid); font-style: italic; }
 .tree-edit-label-wrap:has(#tree-edit-toggle:disabled) { opacity: 0.5; cursor: not-allowed; }
