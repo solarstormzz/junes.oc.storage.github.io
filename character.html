@@ -435,6 +435,7 @@
   <nav class="char-nav">
     <a href="index.html" class="char-nav-back">Back</a>
     <button id="char-page-edit-btn" class="char-nav-edit-btn">Edit</button>
+    <a id="char-fandom-btn" class="char-nav-edit-btn" href="fandom.html">Fandom ›</a>
     <button id="char-print-btn" class="char-nav-edit-btn" title="Print or save as PDF">🖨<span class="btn-label"> Print</span></button>
     <div class="char-nav-tabs">
       <a href="#info" class="char-nav-tab active">Info</a>
@@ -485,7 +486,7 @@
             <button id="tab-overview"       class="overview-tab active">Overview</button>
             <button id="tab-details"        class="overview-tab">Details</button>
             <button id="tab-relationships"  class="overview-tab">Relationships</button>
-            <button id="tab-tree"           class="overview-tab">Tree</button>
+            <button id="tab-tree"           class="overview-tab">Family Tree</button>
             <button id="tab-timeline"       class="overview-tab">Timeline</button>
             <button id="tab-stories"        class="overview-tab">Stories</button>
           </div>
@@ -607,7 +608,7 @@
           </label>
           <label class="editor-label-full">Background &amp; History
             <textarea id="oef-background" rows="10"
-              placeholder="Write the full background and history here. A 'read more' will automatically appear after the first ~2000 characters."></textarea>
+              placeholder="Full background and history here. A 'read more' will automatically appear after the first ~2000 characters."></textarea>
           </label>
         </fieldset>
         <div class="editor-actions">
@@ -627,8 +628,7 @@
       </div>
       <form id="rel-editor-form" class="editor-form">
         <p class="rel-editor-hint">
-          Pick a character from the suggestions — links are stored by character, so renames and nicknames never break them.
-          A name that matches nobody offers to create a mini profile. Add an optional URL as a fallback for external links.
+          Pick or add a character.
         </p>
         <div class="rel-editor-table-wrap">
           <table class="rel-editor-table">
@@ -659,8 +659,7 @@
       </div>
       <form id="details-editor-form" class="editor-form">
         <p class="details-editor-hint">
-          Fill in any fields you'd like to show, and leave the rest blank — empty fields won't appear on the page.
-          Add custom fields at the bottom.
+          Fill in any fields you'd like to show, or add your own.
         </p>
 
         <!-- Preset quick-add chips -->
@@ -840,7 +839,7 @@
             <label>Characters tagged
               <input type="text" id="sef-characters" list="sef-characters-list" autocomplete="off" placeholder="Names, comma-sep." />
               <datalist id="sef-characters-list"></datalist>
-              <span class="editor-field-hint">Pick names from the suggestions (characters on this site) — the story will also appear in their Stories tab. Unknown names are rejected.</span>
+              <span class="editor-field-hint">Pick names from the suggestions, and the story will also appear in their Stories tab. Unknown names are rejected.</span>
             </label>
           </div>
         </fieldset>
