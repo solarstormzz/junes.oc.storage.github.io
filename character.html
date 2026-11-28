@@ -12,7 +12,6 @@
     href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&family=DM+Sans:ital,wght@0,400;0,600;1,400&display=swap"
     rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="features.css" />
   <style>
     .page {
       padding: 2.5rem 3rem;
@@ -861,12 +860,16 @@
   </div>
 
   <script src="script.js"></script>
-  <script src="features.js"></script>
   <script>
-    document.getElementById("rel-editor-cancel")
-      ?.addEventListener("click", () => closeRelationshipEditor());
-
     const navTabs    = document.querySelectorAll('.char-nav-tab');
+    // Scroll to the section without adding a #hash entry to the browser history,
+    // so the Back button / browser back go to the previous page, not to #info.
+    navTabs.forEach(a => a.addEventListener('click', e => {
+      const el = document.getElementById(a.getAttribute('href').slice(1));
+      if (!el) return;
+      e.preventDefault();
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
     const navSects   = ['info','gallery','art-by-others'].map(id => document.getElementById(id));
     const navObserver = new IntersectionObserver(entries => {
       entries.forEach(entry => {

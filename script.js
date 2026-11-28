@@ -8085,3 +8085,112 @@ function splitOccupation(o) {
     else if (typeof setStatus === "function") setStatus("off");
   })();
 })();
+
+// ══════════════════════════════════════════════════════════════════════
+// BACK-NAV.JS — the character page's "Back" button returns to the page you
+// actually came from (index, a fandom page incl. its tab/subgroup, stats, the
+// relationship web, another character…), not always the index.
+//
+// Load it on EVERY page, after features.js:   <script src="back-nav.js"></script>
+// (every page needs it so the page you leave is remembered, including its tab).
+// ══════════════════════════════════════════════════════════════════════
+
+(function () {
+  "use strict";
+  const BACK_PREFIX = "oc_back:";     // sessionStorage: page -> where it was opened from
+  const LAST_KEY    = "oc_nav_last";  // sessionStorage: the last page this tab left (with its #tab)
+
+  const ss = {
+    get: k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } },
+    set: (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) {} },
+    del: k => { try { sessionStorage.removeItem(k); } catch (_) {} },
+  };
+
+  // "character.html?id=abc" — ignores #tabs and the one-off ?edit=1
+  function pageKey(href) {
+    try {
+      const u = new URL(href, location.href);
+      u.hash = "";
+      u.searchParams.delete("edit");
+      return (u.pathname.split("/").pop() || "index.html") + u.search;
+    } catch (_) { return ""; }
+  }
+  const fileOf = key => key.split("?")[0];
+  const sameSite = href => { try { return new URL(href, location.href).origin === location.origin; } catch (_) { return false; } };
+
+  // ── remember where this page was opened from ──────────────────────────
+  // Only on a fresh visit; a reload or browser back/forward keeps what was stored before.
+  const here = pageKey(location.href);
+  let navType = "navigate";
+  try { navType = (performance.getEntriesByType("navigation")[0] || {}).type || "navigate"; } catch (_) {}
+
+  if (navType === "navigate") {
+    const last = ss.get(LAST_KEY);
+    let from = "";
+    if (document.referrer) {
+      if (sameSite(document.referrer)) {
+        from = document.referrer;
+        // the referrer has no #tab; the copy saved when that page was left does
+        if (last && pageKey(last) === pageKey(from)) from = last;
+      }
+    } else if (last) {
+      from = last;                       // e.g. local files, where browsers send no referrer
+    }
+    if (from && pageKey(from) !== here) ss.set(BACK_PREFIX + here, from);
+    else ss.del(BACK_PREFIX + here);     // came from outside the site: Back falls back to the index
+  }
+
+  window.addEventListener("pagehide", () => ss.set(LAST_KEY, location.href));
+
+  // ── the Back button on the character page ─────────────────────────────
+  function describe(href) {
+    let u;
+    try { u = new URL(href, location.href); } catch (_) { return "the previous page"; }
+    const file = fileOf(pageKey(href));
+    if (file === "index.html" || file === "") return "all characters";
+    if (file === "stats.html") return "Stats";
+    if (file === "web.html") return "the relationship web";
+    if (file === "fandom.html") {
+      const f = u.searchParams.get("f") || "fandom", g = u.searchParams.get("g");
+      return g ? `${f} › ${g}` : f;
+    }
+    if (file === "character.html" && typeof getCharacters === "function") {
+      const c = getCharacters().find(x => x.id === u.searchParams.get("id"));
+      if (c) return c.name || "Unnamed";
+    }
+    return "the previous page";
+  }
+
+  function initBackButton() {
+    const btn = document.querySelector(".char-nav-back");
+    if (!btn) return;
+    const target = () => ss.get(BACK_PREFIX + pageKey(location.href)) || "";
+
+    const t0 = target();
+    if (t0) { btn.href = t0; btn.title = "Back to " + describe(t0); }
+    else btn.title = "Back to all characters";
+
+    btn.addEventListener("click", e => {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;  // new tab etc. use the href
+      const t = target();
+      if (!t) return;                                     // plain link to index.html
+      e.preventDefault();
+
+      const canGoBack = window.navigation && "canGoBack" in window.navigation
+        ? window.navigation.canGoBack : history.length > 1;
+      if (!canGoBack) { location.href = t; return; }
+
+      // Going back keeps that page's scroll position. If it only moves within this page
+      // (a #hash entry) or nothing happens, open the remembered page directly instead.
+      let left = false, done = false;
+      const go = () => { if (!left && !done) { done = true; location.href = t; } };
+      window.addEventListener("pagehide", () => { left = true; }, { once: true });
+      window.addEventListener("popstate", go, { once: true });
+      history.back();
+      setTimeout(go, 1500);
+    });
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initBackButton);
+  else initBackButton();
+})();
