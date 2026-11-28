@@ -731,6 +731,16 @@ function loadCharacterPage() {
   }
 
   setText("char-fandom",     character.fandom);
+  {
+    const fname = (character.fandom || "").trim() || "Uncategorized";
+    const href = `fandom.html?f=${encodeURIComponent(fname)}`;
+    const fEl = document.getElementById("char-fandom");
+    if (fEl && character.fandom) {
+      fEl.innerHTML = `<a class="char-fandom-link" href="${escHtml(href)}" title="Open the ${escHtml(fname)} fandom page">${escHtml(character.fandom)}</a>`;
+    }
+    const fBtn = document.getElementById("char-fandom-btn");
+    if (fBtn) { fBtn.href = href; fBtn.title = `Open the ${fname} fandom page`; }
+  }
   setText("char-birthday",   character.birthday);
   setText("char-heritage",   character.heritage);
   setText("char-occupation", character.occupation);
@@ -3341,7 +3351,38 @@ function renderIndexSections(container, filter) {
     sections.push({ title: fandom, chars: fandoms[fandom], fandom: true });
   });
 
-  let html = sections.map((sec, sIdx) => `
+  let recentBar = "";
+  if (!filter) {
+    const seenF = new Map();
+    [...characters]
+      .filter(c => c.updatedAt)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .forEach(c => {
+        const f = (c.fandom || "").trim() || "Uncategorized";
+        if (!seenF.has(f)) seenF.set(f, c);
+      });
+    const recent = [...seenF.entries()].slice(0, 6);
+    if (recent.length) {
+      const ago = iso => {
+        const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+        if (m < 1) return "just now";
+        if (m < 60) return `${m} min ago`;
+        const h = Math.round(m / 60);
+        if (h < 24) return `${h} h ago`;
+        const d = Math.round(h / 24);
+        if (d < 31) return `${d} day${d === 1 ? "" : "s"} ago`;
+        return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+      };
+      recentBar = `
+    <div class="recent-fandoms">
+      <span class="recent-fandoms-label">Recent fandoms</span>
+      ${recent.map(([f, c]) => `<a class="recent-fandom-chip" href="fandom.html?f=${encodeURIComponent(f)}" title="${escHtml(c.name || "Unnamed")} was last edited here">
+        <span class="recent-fandom-name">${escHtml(f)}</span><span class="recent-fandom-when">${escHtml(ago(c.updatedAt))}</span></a>`).join("")}
+    </div>`;
+    }
+  }
+
+  let html = recentBar + sections.map((sec, sIdx) => `
     <section class="char-section" data-section="${sIdx}">
       <div class="char-section-header">
         <h2 class="char-section-title">${sec.fandom
@@ -6014,7 +6055,29 @@ function splitOccupation(o) {
       n = Number(val("tle-n"));
       if (!(n > 0)) { alert("Enter how far from now this point is — a number above 0 (for example 3 years, 6 months or 10 days)."); $("#tle-n").focus(); return; }
     }
-    if (!collect()) return;
+    // The Now year is saved on its own, before the rest of the form is checked, so a
+    // complaint about some other field can never swallow it.
+    let yearSaved = false;
+    if (ed.isNow) {
+      const chars0 = loadChars();
+      const c0 = chars0.find(x => x.id === ed.c.id);
+      if (c0) {
+        const y0 = val("tle-year");
+        const prev = c0.timelineNow || {};
+        if ((prev.year || "") !== y0) {
+          c0.timelineNow = prev.data ? { year: y0, data: prev.data } : (y0 ? { year: y0 } : undefined);
+          if (!c0.timelineNow) delete c0.timelineNow;
+          c0.updatedAt = new Date().toISOString();
+          yearSaved = true;
+          saveCharacters(chars0);
+          try { renderPanel(c0); } catch (_) {}
+        }
+      }
+    }
+    if (!collect()) {
+      if (yearSaved) toast("The year was saved, but the rest of Now wasn’t — fix the field above and save again.", { type: "warn" });
+      return;
+    }
 
     const chars = loadChars();
     const c = chars.find(x => x.id === ed.c.id);
@@ -6022,10 +6085,17 @@ function splitOccupation(o) {
     const d = finalize(ed.d, c.id);
     const now = new Date().toISOString();
     let focus = NOW;
+    c.updatedAt = now;
 
     if (ed.isNow) {
       const y = val("tle-year");
-      c.timelineNow = { year: y, data: d };
+      // Only turn Now into its own copy if something besides the year was actually changed;
+      // otherwise it keeps mirroring the profile.
+      const canon = v => JSON.stringify(v, (k, x) => x && typeof x === "object" && !Array.isArray(x)
+        ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
+      const same = !nowIsCustom(c) && canon(finalize(dataOf(c, profileData(c, chars)), c.id)) === canon(d);
+      c.timelineNow = same ? (y ? { year: y } : undefined) : { year: y, data: d };
+      if (!c.timelineNow) delete c.timelineNow;
     } else {
       const list = Array.isArray(c.timeline) ? c.timeline : [];
       const existing = ed.id ? list.find(p => p.id === ed.id) : null;
@@ -6717,13 +6787,32 @@ function splitOccupation(o) {
     if (list.length) c.subgroups[f] = list; else delete c.subgroups[f];
     if (!Object.keys(c.subgroups).length) delete c.subgroups;
   }
+  // Description text lives on the members too: character.subgroupDesc = { "<fandom>": { "<subgroup>": "text" } }
+  function descOf(c, name) {
+    const m = c && c.subgroupDesc;
+    const f = m && typeof m === "object" && !Array.isArray(m) ? m[fandomOf(c)] : null;
+    const t = f && typeof f === "object" ? f[name] : "";
+    return typeof t === "string" ? t.trim() : "";
+  }
+  function setDesc(c, name, text) {
+    if (!c.subgroupDesc || typeof c.subgroupDesc !== "object" || Array.isArray(c.subgroupDesc)) c.subgroupDesc = {};
+    const fk = fandomOf(c);
+    if (!c.subgroupDesc[fk] || typeof c.subgroupDesc[fk] !== "object") c.subgroupDesc[fk] = {};
+    if (text) c.subgroupDesc[fk][name] = text; else delete c.subgroupDesc[fk][name];
+    if (!Object.keys(c.subgroupDesc[fk]).length) delete c.subgroupDesc[fk];
+    if (!Object.keys(c.subgroupDesc).length) delete c.subgroupDesc;
+  }
+  function groupDesc(name) {
+    for (const c of members) { const t = descOf(c, name); if (t) return t; }
+    return "";
+  }
   function groups() {
     const m = new Map();
     members.forEach(c => subsOf(c).forEach(n => {
       if (!m.has(n)) m.set(n, []);
       m.get(n).push(c);
     }));
-    return [...m.entries()].map(([name, chars]) => ({ name, chars })).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return [...m.entries()].map(([name, chars]) => ({ name, chars, desc: groupDesc(name) })).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
 
   function load() {
@@ -6766,12 +6855,13 @@ function splitOccupation(o) {
     const g = groups();
     const chips = [
       `<button type="button" class="scope-chip${scope ? "" : " active"}" data-g="">Whole fandom <span class="scope-chip-n">${members.length}</span></button>`,
-      ...g.map(x => `<button type="button" class="scope-chip${scope === x.name ? " active" : ""}" data-g="${escHtml(x.name)}">${escHtml(x.name)} <span class="scope-chip-n">${x.chars.length}</span></button>`),
+      ...g.map(x => `<button type="button" class="scope-chip${scope === x.name ? " active" : ""}" data-g="${escHtml(x.name)}"${x.desc ? ` title="${escHtml(x.desc)}"` : ""}>${escHtml(x.name)} <span class="scope-chip-n">${x.chars.length}</span></button>`),
       `<button type="button" class="scope-chip scope-chip--add" data-new>＋ New subgroup</button>`,
     ].join("");
+    const curDesc = scope ? groupDesc(scope) : "";
     const note = scope
-      ? `<div class="scope-note"><span>Showing only the ${plural(inScope.length, "character")} in “${escHtml(scope)}”.</span>
-           <button type="button" class="scope-link" data-edit>Edit subgroup</button></div>`
+      ? `${curDesc ? `<p class="scope-desc">${escHtml(curDesc)}</p>` : ""}<div class="scope-note"><span>Showing only the ${plural(inScope.length, "character")} in “${escHtml(scope)}”.</span>
+           <button type="button" class="scope-link" data-edit>${curDesc ? "Edit subgroup" : "Edit subgroup / add a description"}</button></div>`
       : (g.length ? "" : `<div class="scope-note"><span>Subgroups bundle characters inside this fandom — for example one per AU — and every tab can then show just that bundle.</span></div>`);
     bar.innerHTML = `<div class="scope-chips">${chips}</div>${note}`;
   }
@@ -6815,6 +6905,7 @@ function splitOccupation(o) {
     sg = { orig: name || null, checked: new Set(name ? members.filter(c => subsOf(c).includes(name)).map(c => c.id) : []) };
     $("#sg-title").textContent = name ? "Edit subgroup" : "New subgroup";
     $("#sg-name").value = name || "";
+    $("#sg-desc").value = name ? groupDesc(name) : "";
     $("#sg-filter").value = "";
     $("#sg-err").textContent = "";
     $("#sg-delete").style.display = name ? "" : "none";
@@ -6839,6 +6930,7 @@ function splitOccupation(o) {
     if (groups().some(g => norm(g.name) === norm(name) && g.name !== sg.orig)) return err(`There is already a subgroup called “${name}” in this fandom.`);
     if (!sg.checked.size) return err("Pick at least one character. A subgroup with nobody in it can’t be kept — it only exists through its members.");
 
+    const desc = clean($("#sg-desc").value).replace(/\s*\n\s*/g, "\n").slice(0, 400);
     const chars = getCharacters();
     let changed = false;
     chars.forEach(c => {
@@ -6847,6 +6939,11 @@ function splitOccupation(o) {
       let next = before.filter(s => s !== sg.orig && s !== name);
       if (sg.checked.has(c.id)) next.push(name);
       if (JSON.stringify(before.slice().sort()) !== JSON.stringify(next.slice().sort())) { setSubs(c, next); changed = true; }
+      // description: stored on every member, cleared for everybody else (and under the old name on a rename)
+      const dBefore = JSON.stringify(c.subgroupDesc || null);
+      if (sg.orig) setDesc(c, sg.orig, "");
+      setDesc(c, name, sg.checked.has(c.id) ? desc : "");
+      if (JSON.stringify(c.subgroupDesc || null) !== dBefore) changed = true;
     });
     const target = name;
     closeGroupEditor();
@@ -6864,6 +6961,7 @@ function splitOccupation(o) {
       if (c.mini || fandomOf(c) !== FANDOM) return;
       const before = subsOf(c);
       if (before.includes(sg.orig)) setSubs(c, before.filter(s => s !== sg.orig));
+      setDesc(c, sg.orig, "");
     });
     closeGroupEditor();
     await saveCharacters(chars);
