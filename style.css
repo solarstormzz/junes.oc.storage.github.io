@@ -3482,13 +3482,63 @@ html[data-theme="dark"] .sg-err { color: #e0a0a0; }
   .fandom-cards { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 }
 
-/* ── Recent fandoms bar (index) ── */
-.recent-fandoms { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:0 0 1.75rem; padding:.6rem .85rem; background:var(--surface); border:1px solid var(--border); border-radius:6px; }
-.recent-fandoms-label { font-family:'DM Sans',sans-serif; font-size:.68rem; letter-spacing:.12em; text-transform:uppercase; color:var(--ink-light); margin-right:.25rem; }
-.recent-fandom-chip { display:inline-flex; align-items:baseline; gap:.45rem; padding:.25rem .7rem; background:var(--card); border:1px solid var(--border); border-radius:999px; color:var(--ink); text-decoration:none; font-family:'DM Sans',sans-serif; font-size:.82rem; transition:border-color .15s, background .15s; }
-.recent-fandom-chip:hover { border-color:var(--accent); }
-.recent-fandom-when { font-size:.7rem; color:var(--ink-light); }
-/* ── Subgroup description / character-page fandom link ── */
-.scope-desc { margin:.5rem 0 .25rem; font-size:.9rem; line-height:1.6; color:var(--ink-mid); white-space:pre-line; max-width:60ch; }
-.char-fandom-link { color:inherit; text-decoration:none; border-bottom:1px dotted currentColor; }
-.char-fandom-link:hover { color:var(--accent); }
+/* ══════════════════════════════════════════
+   FANDOM / SUBGROUP — merged timeline tab
+══════════════════════════════════════════ */
+.ft-panel { max-width: 980px; }
+.ft-hint { font-size: .8rem; color: var(--ink-light); margin: 0 0 .8rem; }
+.ft-summary { font-size: .8rem; color: var(--ink-light); margin: .2rem 0 1rem; }
+.ft-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .6rem; }
+.ft-chip { display: inline-flex; align-items: center; gap: .4rem; font: inherit; font-size: .78rem; padding: .25rem .65rem; border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--ink-mid); cursor: pointer; }
+.ft-chip:hover { border-color: var(--ink-light); color: var(--ink); }
+.ft-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+.ft-chip-n { font-size: .68rem; opacity: .65; }
+.ft-chip.is-off { opacity: .5; }
+.ft-chip.is-off .ft-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-light); }
+
+.ft-list { list-style: none; margin: 0; padding: 0 0 0 1.4rem; position: relative; }
+.ft-list::before { content: ""; position: absolute; left: 5px; top: 8px; bottom: 8px; width: 2px; background: var(--border); border-radius: 2px; }
+.ft-year { position: relative; margin: 0 0 1.1rem; }
+.ft-year::before { content: ""; position: absolute; left: -1.4rem; top: 6px; width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%; background: var(--ink); border: 2px solid var(--surface); }
+.ft-year-label { font-family: 'Cormorant Garamond', serif; font-size: 1.45rem; font-weight: 600; color: var(--ink); line-height: 1.2; margin-bottom: .4rem; }
+.ft-entries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
+
+.ft-entry { background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--c); border-radius: 8px; }
+.ft-entry:hover { border-color: var(--ink-light); border-left-color: var(--c); }
+.ft-head { display: flex; align-items: center; gap: .6rem; padding: .45rem .7rem; cursor: pointer; user-select: none; }
+.ft-chev { font-size: .75rem; color: var(--ink-light); transition: transform .15s; }
+.ft-entry.is-open .ft-chev { transform: rotate(90deg); }
+.ft-av { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid var(--border); }
+.ft-av-ph { display: flex; align-items: center; justify-content: center; background: var(--surface); color: var(--ink-light); font-family: 'Cormorant Garamond', serif; }
+.ft-titles { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.ft-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .6rem; }
+.ft-name { font-size: .85rem; font-weight: 600; color: var(--ink); text-decoration: none; }
+.ft-name:hover { text-decoration: underline; }
+.ft-title { font-family: 'Cormorant Garamond', serif; font-size: 1.05rem; color: var(--ink-mid); line-height: 1.2; }
+.ft-entry--now .ft-title { font-weight: 700; color: var(--ink); }
+.ft-sub { font-size: .72rem; color: var(--ink-light); }
+
+.ft-body { display: flex; gap: 1rem; align-items: flex-start; padding: .2rem .9rem .9rem 2.4rem; }
+.ft-img { width: 150px; max-height: 220px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex: none; }
+.ft-text { flex: 1; min-width: 0; }
+.ft-note-wrap { margin-top: .5rem; }
+.ft-note { font-size: .88rem; line-height: 1.6; color: var(--ink-mid); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ft-note-wrap.is-clamped .ft-note { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.ft-note-toggle { background: none; border: 0; padding: 0; margin-top: .25rem; font: inherit; font-size: .78rem; color: var(--ink-light); text-decoration: underline; cursor: pointer; }
+.ft-note-toggle:hover { color: var(--ink); }
+.ft-empty-body { margin: .4rem 0 0; font-size: .85rem; color: var(--ink-light); font-style: italic; }
+.ft-open { display: inline-block; margin-top: .6rem; font-size: .78rem; color: var(--ink-light); }
+.ft-open:hover { color: var(--ink); }
+
+.ft-undated { margin-top: 1.4rem; border: 1px dashed var(--border); border-radius: 8px; padding: .6rem .9rem; font-size: .85rem; color: var(--ink-mid); }
+.ft-undated summary { cursor: pointer; color: var(--ink); }
+.ft-undated-note { font-size: .78rem; color: var(--ink-light); margin: .5rem 0; }
+.ft-undated ul { margin: 0; padding-left: 1.1rem; }
+.ft-undated li { margin: .2rem 0; }
+.ft-undated-pts { font-size: .75rem; color: var(--ink-light); margin-left: .3rem; }
+
+@media (max-width: 640px) {
+  .ft-body { flex-direction: column; padding-left: .9rem; }
+  .ft-img { width: 100%; max-height: 260px; }
+}
+@media print { #fp-timeline { display: none !important; } }

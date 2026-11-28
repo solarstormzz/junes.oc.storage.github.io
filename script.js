@@ -731,16 +731,6 @@ function loadCharacterPage() {
   }
 
   setText("char-fandom",     character.fandom);
-  {
-    const fname = (character.fandom || "").trim() || "Uncategorized";
-    const href = `fandom.html?f=${encodeURIComponent(fname)}`;
-    const fEl = document.getElementById("char-fandom");
-    if (fEl && character.fandom) {
-      fEl.innerHTML = `<a class="char-fandom-link" href="${escHtml(href)}" title="Open the ${escHtml(fname)} fandom page">${escHtml(character.fandom)}</a>`;
-    }
-    const fBtn = document.getElementById("char-fandom-btn");
-    if (fBtn) { fBtn.href = href; fBtn.title = `Open the ${fname} fandom page`; }
-  }
   setText("char-birthday",   character.birthday);
   setText("char-heritage",   character.heritage);
   setText("char-occupation", character.occupation);
@@ -3351,38 +3341,7 @@ function renderIndexSections(container, filter) {
     sections.push({ title: fandom, chars: fandoms[fandom], fandom: true });
   });
 
-  let recentBar = "";
-  if (!filter) {
-    const seenF = new Map();
-    [...characters]
-      .filter(c => c.updatedAt)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .forEach(c => {
-        const f = (c.fandom || "").trim() || "Uncategorized";
-        if (!seenF.has(f)) seenF.set(f, c);
-      });
-    const recent = [...seenF.entries()].slice(0, 6);
-    if (recent.length) {
-      const ago = iso => {
-        const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-        if (m < 1) return "just now";
-        if (m < 60) return `${m} min ago`;
-        const h = Math.round(m / 60);
-        if (h < 24) return `${h} h ago`;
-        const d = Math.round(h / 24);
-        if (d < 31) return `${d} day${d === 1 ? "" : "s"} ago`;
-        return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-      };
-      recentBar = `
-    <div class="recent-fandoms">
-      <span class="recent-fandoms-label">Recent fandoms</span>
-      ${recent.map(([f, c]) => `<a class="recent-fandom-chip" href="fandom.html?f=${encodeURIComponent(f)}" title="${escHtml(c.name || "Unnamed")} was last edited here">
-        <span class="recent-fandom-name">${escHtml(f)}</span><span class="recent-fandom-when">${escHtml(ago(c.updatedAt))}</span></a>`).join("")}
-    </div>`;
-    }
-  }
-
-  let html = recentBar + sections.map((sec, sIdx) => `
+  let html = sections.map((sec, sIdx) => `
     <section class="char-section" data-section="${sIdx}">
       <div class="char-section-header">
         <h2 class="char-section-title">${sec.fandom
@@ -6055,29 +6014,7 @@ function splitOccupation(o) {
       n = Number(val("tle-n"));
       if (!(n > 0)) { alert("Enter how far from now this point is — a number above 0 (for example 3 years, 6 months or 10 days)."); $("#tle-n").focus(); return; }
     }
-    // The Now year is saved on its own, before the rest of the form is checked, so a
-    // complaint about some other field can never swallow it.
-    let yearSaved = false;
-    if (ed.isNow) {
-      const chars0 = loadChars();
-      const c0 = chars0.find(x => x.id === ed.c.id);
-      if (c0) {
-        const y0 = val("tle-year");
-        const prev = c0.timelineNow || {};
-        if ((prev.year || "") !== y0) {
-          c0.timelineNow = prev.data ? { year: y0, data: prev.data } : (y0 ? { year: y0 } : undefined);
-          if (!c0.timelineNow) delete c0.timelineNow;
-          c0.updatedAt = new Date().toISOString();
-          yearSaved = true;
-          saveCharacters(chars0);
-          try { renderPanel(c0); } catch (_) {}
-        }
-      }
-    }
-    if (!collect()) {
-      if (yearSaved) toast("The year was saved, but the rest of Now wasn’t — fix the field above and save again.", { type: "warn" });
-      return;
-    }
+    if (!collect()) return;
 
     const chars = loadChars();
     const c = chars.find(x => x.id === ed.c.id);
@@ -6085,17 +6022,10 @@ function splitOccupation(o) {
     const d = finalize(ed.d, c.id);
     const now = new Date().toISOString();
     let focus = NOW;
-    c.updatedAt = now;
 
     if (ed.isNow) {
       const y = val("tle-year");
-      // Only turn Now into its own copy if something besides the year was actually changed;
-      // otherwise it keeps mirroring the profile.
-      const canon = v => JSON.stringify(v, (k, x) => x && typeof x === "object" && !Array.isArray(x)
-        ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
-      const same = !nowIsCustom(c) && canon(finalize(dataOf(c, profileData(c, chars)), c.id)) === canon(d);
-      c.timelineNow = same ? (y ? { year: y } : undefined) : { year: y, data: d };
-      if (!c.timelineNow) delete c.timelineNow;
+      c.timelineNow = { year: y, data: d };
     } else {
       const list = Array.isArray(c.timeline) ? c.timeline : [];
       const existing = ed.id ? list.find(p => p.id === ed.id) : null;
@@ -6787,32 +6717,13 @@ function splitOccupation(o) {
     if (list.length) c.subgroups[f] = list; else delete c.subgroups[f];
     if (!Object.keys(c.subgroups).length) delete c.subgroups;
   }
-  // Description text lives on the members too: character.subgroupDesc = { "<fandom>": { "<subgroup>": "text" } }
-  function descOf(c, name) {
-    const m = c && c.subgroupDesc;
-    const f = m && typeof m === "object" && !Array.isArray(m) ? m[fandomOf(c)] : null;
-    const t = f && typeof f === "object" ? f[name] : "";
-    return typeof t === "string" ? t.trim() : "";
-  }
-  function setDesc(c, name, text) {
-    if (!c.subgroupDesc || typeof c.subgroupDesc !== "object" || Array.isArray(c.subgroupDesc)) c.subgroupDesc = {};
-    const fk = fandomOf(c);
-    if (!c.subgroupDesc[fk] || typeof c.subgroupDesc[fk] !== "object") c.subgroupDesc[fk] = {};
-    if (text) c.subgroupDesc[fk][name] = text; else delete c.subgroupDesc[fk][name];
-    if (!Object.keys(c.subgroupDesc[fk]).length) delete c.subgroupDesc[fk];
-    if (!Object.keys(c.subgroupDesc).length) delete c.subgroupDesc;
-  }
-  function groupDesc(name) {
-    for (const c of members) { const t = descOf(c, name); if (t) return t; }
-    return "";
-  }
   function groups() {
     const m = new Map();
     members.forEach(c => subsOf(c).forEach(n => {
       if (!m.has(n)) m.set(n, []);
       m.get(n).push(c);
     }));
-    return [...m.entries()].map(([name, chars]) => ({ name, chars, desc: groupDesc(name) })).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return [...m.entries()].map(([name, chars]) => ({ name, chars })).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
 
   function load() {
@@ -6855,13 +6766,12 @@ function splitOccupation(o) {
     const g = groups();
     const chips = [
       `<button type="button" class="scope-chip${scope ? "" : " active"}" data-g="">Whole fandom <span class="scope-chip-n">${members.length}</span></button>`,
-      ...g.map(x => `<button type="button" class="scope-chip${scope === x.name ? " active" : ""}" data-g="${escHtml(x.name)}"${x.desc ? ` title="${escHtml(x.desc)}"` : ""}>${escHtml(x.name)} <span class="scope-chip-n">${x.chars.length}</span></button>`),
+      ...g.map(x => `<button type="button" class="scope-chip${scope === x.name ? " active" : ""}" data-g="${escHtml(x.name)}">${escHtml(x.name)} <span class="scope-chip-n">${x.chars.length}</span></button>`),
       `<button type="button" class="scope-chip scope-chip--add" data-new>＋ New subgroup</button>`,
     ].join("");
-    const curDesc = scope ? groupDesc(scope) : "";
     const note = scope
-      ? `${curDesc ? `<p class="scope-desc">${escHtml(curDesc)}</p>` : ""}<div class="scope-note"><span>Showing only the ${plural(inScope.length, "character")} in “${escHtml(scope)}”.</span>
-           <button type="button" class="scope-link" data-edit>${curDesc ? "Edit subgroup" : "Edit subgroup / add a description"}</button></div>`
+      ? `<div class="scope-note"><span>Showing only the ${plural(inScope.length, "character")} in “${escHtml(scope)}”.</span>
+           <button type="button" class="scope-link" data-edit>Edit subgroup</button></div>`
       : (g.length ? "" : `<div class="scope-note"><span>Subgroups bundle characters inside this fandom — for example one per AU — and every tab can then show just that bundle.</span></div>`);
     bar.innerHTML = `<div class="scope-chips">${chips}</div>${note}`;
   }
@@ -6905,7 +6815,6 @@ function splitOccupation(o) {
     sg = { orig: name || null, checked: new Set(name ? members.filter(c => subsOf(c).includes(name)).map(c => c.id) : []) };
     $("#sg-title").textContent = name ? "Edit subgroup" : "New subgroup";
     $("#sg-name").value = name || "";
-    $("#sg-desc").value = name ? groupDesc(name) : "";
     $("#sg-filter").value = "";
     $("#sg-err").textContent = "";
     $("#sg-delete").style.display = name ? "" : "none";
@@ -6930,7 +6839,6 @@ function splitOccupation(o) {
     if (groups().some(g => norm(g.name) === norm(name) && g.name !== sg.orig)) return err(`There is already a subgroup called “${name}” in this fandom.`);
     if (!sg.checked.size) return err("Pick at least one character. A subgroup with nobody in it can’t be kept — it only exists through its members.");
 
-    const desc = clean($("#sg-desc").value).replace(/\s*\n\s*/g, "\n").slice(0, 400);
     const chars = getCharacters();
     let changed = false;
     chars.forEach(c => {
@@ -6939,11 +6847,6 @@ function splitOccupation(o) {
       let next = before.filter(s => s !== sg.orig && s !== name);
       if (sg.checked.has(c.id)) next.push(name);
       if (JSON.stringify(before.slice().sort()) !== JSON.stringify(next.slice().sort())) { setSubs(c, next); changed = true; }
-      // description: stored on every member, cleared for everybody else (and under the old name on a rename)
-      const dBefore = JSON.stringify(c.subgroupDesc || null);
-      if (sg.orig) setDesc(c, sg.orig, "");
-      setDesc(c, name, sg.checked.has(c.id) ? desc : "");
-      if (JSON.stringify(c.subgroupDesc || null) !== dBefore) changed = true;
     });
     const target = name;
     closeGroupEditor();
@@ -6961,7 +6864,6 @@ function splitOccupation(o) {
       if (c.mini || fandomOf(c) !== FANDOM) return;
       const before = subsOf(c);
       if (before.includes(sg.orig)) setSubs(c, before.filter(s => s !== sg.orig));
-      setDesc(c, sg.orig, "");
     });
     closeGroupEditor();
     await saveCharacters(chars);
@@ -7854,9 +7756,187 @@ function splitOccupation(o) {
   }
 
   // ══════════════════════════════════════════════════════════════════════
+  // FANDOM TIMELINE TAB
+  // One merged, read-only timeline of every character in scope.
+  // A character's timeline is stored relative to their own "Now" ("3 years earlier"), so a
+  // point only gets a place on the shared axis when that character's Now has a year set
+  // (Timeline tab → Now → Edit). Characters without a Now year are listed underneath instead.
+  // Months / days / fractional points are placed fractionally and marked "c. <year>".
+  // ══════════════════════════════════════════════════════════════════════
+  const FT_UNIT_DAYS = { days: 1, months: 30.4375, years: 365.25 };
+  const FT_UNIT_NAME = { days: ["day", "days"], months: ["month", "months"], years: ["year", "years"] };
+  const FT_NOTE_CHARS = 260;
+  const FT_NOTE_LINES = 4;
+  const ftHidden = new Set();      // character ids switched off with the chips
+  const ftOpen = new Set();        // entry keys that are unfolded
+  const ftNotes = new Set();       // entry keys whose note is shown in full
+
+  const ftNum = n => { const x = Number(n); return Number.isInteger(x) ? String(x) : String(Math.round(x * 100) / 100); };
+  function ftAuto(p) {
+    const x = Number(p.n) || 0, nm = FT_UNIT_NAME[p.unit] || FT_UNIT_NAME.years;
+    return `${ftNum(x)} ${x === 1 ? nm[0] : nm[1]} ${p.dir === "future" ? "later" : "earlier"}`;
+  }
+  const ftSign = p => (p.dir === "future" ? 1 : -1);
+  const ftOffset = p => ftSign(p) * (Number(p.n) || 0) * (FT_UNIT_DAYS[p.unit] || 365.25) / 365.25;   // in years
+  const ftWholeYears = p => p.unit === "years" && Number.isInteger(Number(p.n));
+  const ftNowYear = c => { const y = clean(c.timelineNow && c.timelineNow.year); return /^-?\d+$/.test(y) ? parseInt(y, 10) : null; };
+  const ftPoints = c => (Array.isArray(c.timeline) ? c.timeline : []).filter(p => p && typeof p === "object" && p.id);
+  const ftRelKey = p => ftSign(p) * (Number(p.n) || 0) * (FT_UNIT_DAYS[p.unit] || 365.25);
+
+  // What a point shows. "Now" is the saved Now data if it has been edited, otherwise the profile itself.
+  function ftEntry(c, p, y0) {
+    const now = !p;
+    const src = now ? (c.timelineNow && c.timelineNow.data) : p;
+    const d = src
+      ? { name: src.name, pronouns: src.pronouns, age: src.age, image: src.image, note: src.note }
+      : { name: c.name, pronouns: c.pronouns, age: c.age, image: c.refImage || c.titleImage, note: c.overview };
+    const exact = now || ftWholeYears(p);
+    const y = now ? y0 : exact ? y0 + ftSign(p) * Number(p.n) : y0 + ftOffset(p);
+    return {
+      c, now, exact, y,
+      key: c.id + ":" + (now ? "now" : p.id),
+      title: now ? "Now" : (clean(p.label) || ftAuto(p)),
+      rel: now || !clean(p.label) ? "" : ftAuto(p),
+      d: { name: clean(d.name), pronouns: clean(d.pronouns), age: clean(d.age), image: clean(d.image), note: clean(d.note) },
+    };
+  }
+
+  function ftBuild() {
+    const dated = [], undated = [];
+    inScope.forEach(c => {
+      const pts = ftPoints(c), y0 = ftNowYear(c);
+      if (y0 === null) { if (pts.length) undated.push({ c, pts: pts.slice().sort((a, b) => ftRelKey(a) - ftRelKey(b)) }); return; }
+      dated.push(ftEntry(c, null, y0));
+      pts.forEach(p => dated.push(ftEntry(c, p, y0)));
+    });
+    return { dated, undated };
+  }
+
+  function ftNoteHtml(key, text) {
+    if (!text) return "";
+    const long = text.length > FT_NOTE_CHARS || text.split("\n").length > FT_NOTE_LINES;
+    const open = ftNotes.has(key);
+    return `<div class="ft-note-wrap${long && !open ? " is-clamped" : ""}">
+      <div class="ft-note">${escHtml(text)}</div>
+      ${long ? `<button type="button" class="ft-note-toggle" data-ft-note="${escHtml(key)}">${open ? "Show less" : "Read more"}</button>` : ""}
+    </div>`;
+  }
+
+  function ftEntryHtml(e, hue) {
+    const c = e.c, d = e.d, open = ftOpen.has(e.key);
+    const img = avatarOf(c);
+    const av = img
+      ? `<img class="ft-av" src="${escHtml(img)}" alt="" loading="lazy" />`
+      : `<span class="ft-av ft-av-ph">${escHtml(((c.name || "?")[0] || "?").toUpperCase())}</span>`;
+    const sub = [e.rel, e.exact ? "" : `c. ${Math.floor(e.y)}`, d.age ? `Age ${d.age}` : ""].filter(Boolean).join(" · ");
+    const rows = [["Name then", d.name && d.name !== clean(c.name) ? d.name : ""], ["Pronouns", d.pronouns], ["Age", d.age]].filter(r => r[1]);
+    const body = open ? `<div class="ft-body">
+        ${d.image ? `<img class="ft-img" src="${escHtml(d.image)}" alt="" loading="lazy" />` : ""}
+        <div class="ft-text">
+          ${rows.length ? `<table class="char-table tl-info-table">${rows.map(r => `<tr><td>${r[0]}</td><td>${escHtml(r[1])}</td></tr>`).join("")}</table>` : ""}
+          ${ftNoteHtml(e.key, d.note)}
+          ${!rows.length && !d.note && !d.image ? `<p class="ft-empty-body">Nothing filled in for this point yet.</p>` : ""}
+          <a class="ft-open" href="character.html?id=${encodeURIComponent(c.id)}">Open ${escHtml(c.name || "character")}’s page →</a>
+        </div>
+      </div>` : "";
+    return `<li class="ft-entry${e.now ? " ft-entry--now" : ""}${open ? " is-open" : ""}" style="--c:hsl(${hue} 48% 52%)">
+      <div class="ft-head" data-ft-toggle="${escHtml(e.key)}" role="button" tabindex="0" aria-expanded="${open}">
+        <span class="ft-chev" aria-hidden="true">▸</span>
+        ${av}
+        <span class="ft-titles">
+          <span class="ft-line"><a class="ft-name" href="character.html?id=${encodeURIComponent(c.id)}">${escHtml(c.name || "Unnamed")}</a><span class="ft-title">${escHtml(e.title)}</span></span>
+          ${sub ? `<span class="ft-sub">${escHtml(sub)}</span>` : ""}
+        </span>
+      </div>
+      ${body}
+    </li>`;
+  }
+
+  function renderTimeline() {
+    const p = $("#fp-timeline");
+    if (!inScope.length) { p.innerHTML = emptyMsg(); return; }
+    const { dated, undated } = ftBuild();
+    const hue = new Map(inScope.map((c, i) => [c.id, Math.round((i * 137.508) % 360)]));
+
+    if (!dated.length && !undated.length) {
+      p.innerHTML = `<p class="fandom-empty">Nobody in ${escHtml(scopeLabel())} has a timeline yet. Add points on a character’s Timeline tab.</p>`;
+      return;
+    }
+
+    // chips: only characters that can be placed on the axis
+    const placed = new Map();
+    dated.forEach(e => placed.set(e.c.id, (placed.get(e.c.id) || 0) + 1));
+    const chips = inScope.filter(c => placed.has(c.id)).map(c => {
+      const off = ftHidden.has(c.id);
+      return `<button type="button" class="ft-chip${off ? " is-off" : ""}" style="--c:hsl(${hue.get(c.id)} 48% 52%)" data-ft-char="${escHtml(c.id)}" aria-pressed="${!off}" title="${off ? "Show" : "Hide"} ${escHtml(c.name || "Unnamed")}">
+        <span class="ft-dot"></span>${escHtml(c.name || "Unnamed")}<span class="ft-chip-n">${placed.get(c.id)}</span></button>`;
+    }).join("");
+
+    const shown = dated.filter(e => !ftHidden.has(e.c.id));
+    const groups = new Map();
+    shown.forEach(e => { const k = Math.floor(e.y); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); });
+    const years = [...groups.keys()].sort((a, b) => a - b);
+    years.forEach(k => groups.get(k).sort((a, b) => a.y - b.y || byName(a.c, b.c)));
+
+    const span = shown.length ? `${Math.floor(Math.min(...shown.map(e => e.y)))} – ${Math.floor(Math.max(...shown.map(e => e.y)))}` : "";
+    const summary = shown.length
+      ? `${plural(shown.length, "entry")} from ${plural(new Set(shown.map(e => e.c.id)).size, "character")}${years.length > 1 ? `, spanning ${span}` : ""}.`
+      : (dated.length ? "Every character is switched off — turn one back on above." : "");
+
+    const list = years.length ? `<ol class="ft-list">${years.map(k => `<li class="ft-year">
+        <div class="ft-year-label">${k}</div>
+        <ul class="ft-entries">${groups.get(k).map(e => ftEntryHtml(e, hue.get(e.c.id))).join("")}</ul>
+      </li>`).join("")}</ol>` : "";
+
+    const noYear = undated.length ? `<details class="ft-undated">
+        <summary>${plural(undated.length, "character")} can’t be placed on the timeline</summary>
+        <p class="ft-undated-note">Their points are relative to “Now”, and Now has no year yet. Open their Timeline tab → <b>Now → Edit</b> and enter a year to bring them in.</p>
+        <ul>${undated.map(u => `<li>${charLink(u.c)} <span class="ft-undated-pts">${escHtml(u.pts.map(pt => clean(pt.label) || ftAuto(pt)).join(" · "))}</span></li>`).join("")}</ul>
+      </details>` : "";
+
+    p.innerHTML = `<div class="ft-panel">
+      <p class="ft-hint">Every character’s timeline from ${escHtml(scopeLabel())}, merged by year. Click an entry to unfold it.</p>
+      ${chips ? `<div class="ft-chips">${chips}${ftHidden.size ? `<button type="button" class="scope-link" data-ft-all>Show all</button>` : ""}</div>` : ""}
+      ${summary ? `<p class="ft-summary">${escHtml(summary)}</p>` : ""}
+      ${list}${noYear}
+    </div>`;
+
+    if (!p.dataset.wired) {
+      p.dataset.wired = "1";
+      p.addEventListener("click", e => {
+        if (e.target.closest("a")) return;
+        const chip = e.target.closest("[data-ft-char]");
+        if (chip) {
+          const id = chip.getAttribute("data-ft-char");
+          if (ftHidden.has(id)) ftHidden.delete(id); else ftHidden.add(id);
+          renderTimeline();
+          return;
+        }
+        if (e.target.closest("[data-ft-all]")) { ftHidden.clear(); renderTimeline(); return; }
+        const note = e.target.closest("[data-ft-note]");
+        if (note) {
+          const k = note.getAttribute("data-ft-note");
+          if (ftNotes.has(k)) ftNotes.delete(k); else ftNotes.add(k);
+          renderTimeline();
+          return;
+        }
+        const head = e.target.closest("[data-ft-toggle]");
+        if (head) ftToggle(head.getAttribute("data-ft-toggle"));
+      });
+      p.addEventListener("keydown", e => {
+        if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-ft-toggle]")) { e.preventDefault(); ftToggle(e.target.getAttribute("data-ft-toggle")); }
+      });
+    }
+  }
+  function ftToggle(key) {
+    if (ftOpen.has(key)) ftOpen.delete(key); else ftOpen.add(key);
+    renderTimeline();
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
   // TABS + INIT
   // ══════════════════════════════════════════════════════════════════════
-  const TABS = { characters: renderCharacters, stats: renderStats, web: renderWeb, tree: renderTree, gallery: renderGallery };
+  const TABS = { characters: renderCharacters, stats: renderStats, web: renderWeb, tree: renderTree, timeline: renderTimeline, gallery: renderGallery };
 
   function showTab(t, push) {
     if (!TABS[t]) t = "characters";

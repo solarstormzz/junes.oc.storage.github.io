@@ -46,6 +46,7 @@
         <button type="button" class="overview-tab" data-tab="stats">Stats</button>
         <button type="button" class="overview-tab" data-tab="web">Relationships</button>
         <button type="button" class="overview-tab" data-tab="tree">Family tree</button>
+        <button type="button" class="overview-tab" data-tab="timeline">Timeline</button>
         <button type="button" class="overview-tab" data-tab="gallery">Gallery</button>
       </div>
     </div>
@@ -54,6 +55,7 @@
     <section id="fp-stats" class="overview-panel" style="display:none"></section>
     <section id="fp-web" class="overview-panel" style="display:none"></section>
     <section id="fp-tree" class="overview-panel" style="display:none"></section>
+    <section id="fp-timeline" class="overview-panel" style="display:none"></section>
     <section id="fp-gallery" class="overview-panel" style="display:none"></section>
   </main>
 
@@ -74,12 +76,6 @@
           <legend>Name</legend>
           <label class="editor-label-full">
             <input type="text" id="sg-name" maxlength="40" placeholder="e.g. AU 1" autocomplete="off" />
-          </label>
-        </fieldset>
-        <fieldset class="editor-fieldset">
-          <legend>Description <span class="editor-field-hint">(optional)</span></legend>
-          <label class="editor-label-full">
-            <textarea id="sg-desc" rows="3" maxlength="400" placeholder="A short note about this subgroup…"></textarea>
           </label>
         </fieldset>
         <fieldset class="editor-fieldset">
