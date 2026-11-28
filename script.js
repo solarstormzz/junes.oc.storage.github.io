@@ -6090,7 +6090,45 @@ function splitOccupation(o) {
   // ── entry points used by script.js ─────────────────────────────────────
   function render(character) { renderPanel(character); }
 
-  window.TL = { render, openEditor, _resolveData: dataFor };
+  // ── merged timelines (used by the fandom page) ─────────────────────────
+  // Every character's timeline is relative to its own "Now". To merge them, a point is placed at
+  // (the character's Now year) ± its offset, on one shared axis of years. A character whose Now
+  // has no year can't be placed, so its points are returned separately (`undated`).
+  const nowYearNum = c => { const m = nowYear(c).match(/-?\d+/); return m ? Number(m[0]) : null; };
+
+  function mergedEntries(list) {
+    const dated = [], undated = [];
+    (list || []).forEach(c => {
+      const base = nowYearNum(c), pts = sortedPoints(c);
+      const mk = (p, pos) => ({
+        c, id: p ? p.id : NOW, isNow: !p, pos,
+        title: p ? titleOf(p) : "Now",
+        sub: p && p.label ? autoLabel(p) : "",
+      });
+      if (base === null) { if (pts.length) undated.push({ c, items: pts.map(p => mk(p, null)) }); return; }
+      dated.push(mk(null, base));
+      pts.forEach(p => dated.push(mk(p, Math.round((base + keyOf(p) / 365.25) * 10000) / 10000)));
+    });
+    const nm = e => (e.c.name || "");
+    dated.sort((a, b) => a.pos - b.pos || nm(a).localeCompare(nm(b)) || (a.isNow ? 1 : 0) - (b.isNow ? 1 : 0));
+    undated.sort((a, b) => (a.c.name || "").localeCompare(b.c.name || ""));
+    return { dated, undated };
+  }
+
+  // Same as a timeline card body, minus the family tree. `key` keeps the "Read more" state of
+  // different characters apart (every character has a point called "now").
+  function bodyLite(c, chars, key, id) {
+    const d = dataFor(c, chars, id);
+    if (!d) return "";
+    const info = infoHtml(c, d, key), img = imageHtml(d), rels = relsHtml(c, chars, d);
+    const top = (info || img) ? `<div class="tl-top${info && img ? "" : " tl-single"}">${info}${img}</div>` : "";
+    const bottom = rels ? `<div class="tl-bottom tl-single">${rels}</div>` : "";
+    const empty = (!top && !bottom) ? `<p class="tl-empty-body">Nothing filled in for this point yet.</p>` : "";
+    return `<div class="tl-body">${top}${bottom}${empty}</div>`;
+  }
+  function toggleNote(key) { if (openNotes.has(key)) openNotes.delete(key); else openNotes.add(key); }
+
+  window.TL = { render, openEditor, _resolveData: dataFor, merged: mergedEntries, bodyLite, toggleNote };
 })();
 
 // ══════════════════════════════════════════════════════════════════════
@@ -7758,7 +7796,112 @@ function splitOccupation(o) {
   // ══════════════════════════════════════════════════════════════════════
   // TABS + INIT
   // ══════════════════════════════════════════════════════════════════════
-  const TABS = { characters: renderCharacters, stats: renderStats, web: renderWeb, tree: renderTree, gallery: renderGallery };
+  // FANDOM TIMELINE TAB
+  // All timelines of the characters in scope, merged onto one axis of years. A point sits at its
+  // character's "Now" year ± its offset ("3 years earlier", "6 months later" …), so a character
+  // needs a year on its Now card to be placed. Characters without one are listed underneath.
+  // Read-only: points are edited on each character's own Timeline tab.
+  // ══════════════════════════════════════════════════════════════════════
+  const tlOpen = new Set(), tlHidden = new Set();
+  let tlShowNow = true;
+  const tlColor = (() => {
+    const cache = new Map();
+    return id => {
+      if (!cache.has(id)) cache.set(id, `hsl(${Math.round((cache.size * 137.508) % 360)} 42% 55%)`);
+      return cache.get(id);
+    };
+  })();
+  const yearLabel = y => (y < 0 ? `${-y} BC` : String(y));
+
+  function tlAvatar(c) {
+    const img = avatarOf(c);
+    return img
+      ? `<img class="ftl-av" src="${escHtml(img)}" alt="" loading="lazy" />`
+      : `<span class="ftl-av ftl-av-ph">${escHtml(((c.name || "?")[0] || "?").toUpperCase())}</span>`;
+  }
+
+  function tlCard(e, chars) {
+    const key = e.c.id + ":" + e.id, open = tlOpen.has(key);
+    const sub = [e.c.name || "Unnamed", e.sub].filter(Boolean).join(" · ");
+    return `<li class="tl-card ftl-card${e.isNow ? " tl-card--now" : ""}${open ? " is-open" : ""}" style="--tlc:${tlColor(e.c.id)}">
+      <div class="tl-card-head" data-ftl-toggle="${escHtml(key)}" role="button" tabindex="0" aria-expanded="${open}">
+        <span class="tl-chev" aria-hidden="true">▸</span>
+        ${tlAvatar(e.c)}
+        <span class="tl-card-titles">
+          <span class="tl-card-title">${escHtml(e.title)}</span>
+          <span class="tl-card-sub">${escHtml(sub)}</span>
+        </span>
+      </div>
+      ${open ? `${window.TL.bodyLite(e.c, chars, key, e.id)}
+        <p class="ftl-open"><a href="character.html?id=${encodeURIComponent(e.c.id)}#timeline">Open ${escHtml(e.c.name || "this character")}’s timeline →</a></p>` : ""}
+    </li>`;
+  }
+
+  function renderTimeline() {
+    const p = $("#fp-timeline");
+    if (!inScope.length) { p.innerHTML = emptyMsg(); return; }
+    if (!window.TL || !window.TL.merged) { p.innerHTML = `<p class="fandom-empty">The timeline code didn’t load.</p>`; return; }
+    const chars = getCharacters();
+    const m = window.TL.merged(inScope);
+    const present = new Map();
+    m.dated.forEach(e => present.set(e.c.id, e.c));
+    m.undated.forEach(g => present.set(g.c.id, g.c));
+    const dated = m.dated.filter(e => !tlHidden.has(e.c.id) && (tlShowNow || !e.isNow));
+    const undated = m.undated.filter(g => !tlHidden.has(g.c.id));
+    const empties = inScope.filter(c => !present.has(c.id));
+
+    const chips = inScope.filter(c => present.has(c.id)).map(c =>
+      `<button type="button" class="scope-chip ftl-chip${tlHidden.has(c.id) ? "" : " active"}" data-ftl-char="${escHtml(c.id)}" style="--tlc:${tlColor(c.id)}">
+        <span class="ftl-dot"></span>${escHtml(c.name || "Unnamed")}</button>`).join("");
+
+    let list = "", cur = null;
+    dated.forEach(e => {
+      const y = Math.floor(e.pos + 1e-6);
+      if (y !== cur) { cur = y; list += `<li class="ftl-year" aria-hidden="true">${escHtml(yearLabel(y))}</li>`; }
+      list += tlCard(e, chars);
+    });
+
+    const undatedHtml = undated.length ? `
+      <div class="ftl-undated">
+        <h3 class="ftl-undated-title">Not placed on the timeline</h3>
+        <p class="tl-panel-hint">These characters have timeline points but no year on their “Now”, so there is nothing to line them up with.
+          Open the character’s Timeline tab, edit <b>Now</b> and enter a year (e.g. 2040).</p>
+        ${undated.map(g => `<div class="ftl-undated-group">
+          <p class="tl-sec-title">${charLink(g.c)} <span>${plural(g.items.length, "point")} · relative order</span></p>
+          <ol class="tl-list">${g.items.map(e => tlCard(e, chars)).join("")}</ol></div>`).join("")}
+      </div>` : "";
+
+    const emptyNote = empties.length
+      ? `<p class="fandom-empty ftl-notes">No timeline yet for: ${empties.map(c => escHtml(c.name || "Unnamed")).join(", ")}.</p>` : "";
+    const none = (!m.dated.length && !m.undated.length)
+      ? `<p class="fandom-empty">Nobody in ${escHtml(scopeLabel())} has a timeline yet. Open a character, go to its Timeline tab and add points — and give “Now” a year so the points can be merged here.</p>` : "";
+
+    p.innerHTML = `<div class="tl-panel ftl-panel">
+      <p class="tl-panel-hint">Every point is placed at its character’s “Now” year plus or minus its offset, so the timelines of
+        ${escHtml(scopeLabel())} line up on one axis. Click a point to unfold it. Points are edited on each character’s own Timeline tab.</p>
+      ${chips ? `<div class="scope-chips ftl-chips">${chips}</div>
+        <label class="web-check ftl-check"><input type="checkbox" id="ftl-now" ${tlShowNow ? "checked" : ""} /> Show each character’s “Now”</label>` : ""}
+      ${list ? `<ol class="tl-list ftl-list">${list}</ol>`
+        : (m.dated.length ? `<p class="fandom-empty">Everything is hidden by the filters above.</p>` : "")}
+      ${undatedHtml}${emptyNote}${none}
+    </div>`;
+  }
+
+  $("#fp-timeline").addEventListener("click", e => {
+    const note = e.target.closest("[data-tl-note]");
+    if (note) { window.TL.toggleNote(note.getAttribute("data-tl-note")); renderTimeline(); return; }
+    const chip = e.target.closest("[data-ftl-char]");
+    if (chip) { const id = chip.getAttribute("data-ftl-char"); if (tlHidden.has(id)) tlHidden.delete(id); else tlHidden.add(id); renderTimeline(); return; }
+    const tog = e.target.closest("[data-ftl-toggle]");
+    if (tog) { const k = tog.getAttribute("data-ftl-toggle"); if (tlOpen.has(k)) tlOpen.delete(k); else tlOpen.add(k); renderTimeline(); }
+  });
+  $("#fp-timeline").addEventListener("change", e => { if (e.target.id === "ftl-now") { tlShowNow = e.target.checked; renderTimeline(); } });
+  $("#fp-timeline").addEventListener("keydown", e => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-ftl-toggle]")) { e.preventDefault(); e.target.click(); }
+  });
+
+  // ══════════════════════════════════════════════════════════════════════
+  const TABS = { characters: renderCharacters, stats: renderStats, web: renderWeb, tree: renderTree, timeline: renderTimeline, gallery: renderGallery };
 
   function showTab(t, push) {
     if (!TABS[t]) t = "characters";

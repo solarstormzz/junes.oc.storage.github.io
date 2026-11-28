@@ -3481,3 +3481,30 @@ html[data-theme="dark"] .sg-err { color: #e0a0a0; }
 @media (max-width: 700px) {
   .fandom-cards { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 }
+
+
+/* ══════════════════════════════════════════
+   FANDOM TIMELINE (merged timelines of a fandom / subgroup)
+══════════════════════════════════════════ */
+.ftl-chips { margin-bottom: .6rem; }
+.ftl-chip { display: inline-flex; align-items: center; gap: .4rem; }
+.ftl-chip:not(.active) { opacity: .5; }
+.ftl-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tlc); flex: none; }
+.ftl-check { display: inline-flex; margin: 0 0 1rem; }
+.ftl-list { padding-left: 1.4rem; }
+.ftl-year { position: relative; margin: 1.1rem 0 .5rem; font-family: 'Cormorant Garamond', serif; font-size: 1.35rem; font-weight: 600; color: var(--ink); line-height: 1; }
+.ftl-year:first-child { margin-top: 0; }
+.ftl-year::before { content: ""; position: absolute; left: -1.4rem; top: 50%; width: 12px; height: 2px; margin-top: -1px; background: var(--ink-light); }
+.ftl-card::before { border-color: var(--tlc); }
+.ftl-card.tl-card--now::before { background: var(--tlc); }
+.ftl-card .tl-card-head { border-left: 3px solid var(--tlc); }
+.ftl-av { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid var(--border); }
+.ftl-av-ph { display: flex; align-items: center; justify-content: center; background: var(--surface); color: var(--ink-light); font-family: 'Cormorant Garamond', serif; font-size: .95rem; }
+.ftl-open { margin: 0; padding: .2rem 1rem .8rem; background: var(--card); border: 1px solid var(--border); border-top: 0; border-radius: 0 0 8px 8px; font-size: .8rem; }
+.ftl-open a { color: var(--ink-mid); }
+.ftl-card.is-open .tl-body { border-radius: 0; border-bottom: 0; }
+.ftl-undated { margin-top: 2rem; }
+.ftl-undated-title { font-family: 'Cormorant Garamond', serif; font-size: 1.2rem; font-weight: 600; margin: 0 0 .3rem; color: var(--ink); }
+.ftl-undated-group { margin-bottom: 1.2rem; }
+.ftl-notes { padding-top: 1rem; }
+@media print { #fp-timeline { display: none !important; } }
